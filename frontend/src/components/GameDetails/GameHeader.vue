@@ -72,6 +72,11 @@ watch(
   () => props.rom.id,
   async (id) => {
     hasMinervaCloud.value = false;
+    btTask.value = null;
+    if (btPollTimer) {
+      clearInterval(btPollTimer);
+      btPollTimer = null;
+    }
     if (!id) return;
     try {
       const { data } = await api.get<{ available: boolean }>(
@@ -81,21 +86,42 @@ watch(
     } catch {
       // ignore if minerva index unavailable
     }
+    if (props.rom.missing_from_fs) {
+      await pollBtTask();
+      if (
+        btTask.value &&
+        (btTask.value.status === "downloading" || btTask.value.status === "paused")
+      ) {
+        btPollTimer = setInterval(() => {
+          void pollBtTask();
+        }, 2000);
+      }
+    }
   },
   { immediate: true },
 );
 
 async function pollBtTask() {
   try {
+    const prevStatus = btTask.value?.status;
     const { data } = await api.get<{ tasks: MinervaRomTask[] }>("/minerva/tasks");
-    const found = data.tasks.find((t) => t.rom_id === props.rom.id) ?? null;
+    const slug = props.rom.platform_fs_slug?.toLowerCase();
+    const found =
+      data.tasks.find(
+        (t) =>
+          t.rom_id === props.rom.id ||
+          (t.file_name === props.rom.fs_name &&
+            (!slug || t.platform_folder?.toLowerCase() === slug)),
+      ) ?? null;
     btTask.value = found;
     if (found && found.status === "completed") {
       if (btPollTimer) {
         clearInterval(btPollTimer);
         btPollTimer = null;
       }
-      snackbar.success(`已完成下載並入庫：${props.rom.fs_name}`);
+      if (prevStatus === "downloading" || prevStatus === "paused") {
+        snackbar.success(`已完成下載並入庫：${props.rom.fs_name}`);
+      }
       await romsStore.fetchRom(props.rom.id);
     } else if (found && found.status === "error") {
       if (btPollTimer) {
