@@ -23,6 +23,7 @@ import { useSnackbar } from "@/composables/useSnackbar";
 import { useUISettings } from "@/composables/useUISettings";
 import { RButton, RIcon, RTag, RTooltip } from "@/lib";
 import api from "@/services/api";
+import romApi from "@/services/api/rom";
 import storeRoms, { type DetailedRom } from "@/stores/roms";
 import { formatBytes } from "@/utils";
 import { versionedResourceUrl } from "@/utils/romFiles";
@@ -122,7 +123,8 @@ async function pollBtTask() {
       if (prevStatus === "downloading" || prevStatus === "paused") {
         snackbar.success(`已完成下載並入庫：${props.rom.fs_name}`);
       }
-      await romsStore.fetchRom(props.rom.id);
+      const { data: freshRom } = await romApi.getRom({ id: props.rom.id });
+      romsStore.cacheDetailedRom(freshRom);
     } else if (found && found.status === "error") {
       if (btPollTimer) {
         clearInterval(btPollTimer);
