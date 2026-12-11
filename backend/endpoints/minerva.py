@@ -22,10 +22,51 @@ class FetchTorrentPayload(BaseModel):
     url: str = Field(..., min_length=1)
 
 
+class SyncCatalogPayload(BaseModel):
+    path: str = Field(..., min_length=1)
+    name: str = Field(default="")
+
+
 class DownloadPayload(BaseModel):
     torrent_id: str = Field(..., min_length=1)
     file_index: int = Field(..., ge=1)
     platform_folder: str = Field(..., min_length=1)
+
+
+@protected_route(router.get, "/catalog", [Scope.ROMS_WRITE])
+async def get_minerva_catalog(
+    request: Request,
+    refresh: bool = Query(default=False),
+):
+    try:
+        platforms = await minerva_handler.fetch_online_catalog(force_refresh=refresh)
+        return {"platforms": platforms}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to fetch Minerva catalog: {exc}",
+        ) from exc
+
+
+@protected_route(router.post, "/catalog/sync", [Scope.ROMS_WRITE])
+async def sync_minerva_catalog_platform(
+    request: Request,
+    payload: SyncCatalogPayload,
+):
+    try:
+        return await minerva_handler.sync_online_platform(
+            path=payload.path, name=payload.name
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to sync Minerva platform: {exc}",
+        ) from exc
 
 
 @protected_route(router.get, "/torrents", [Scope.ROMS_WRITE])

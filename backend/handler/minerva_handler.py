@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html as html_lib
 import os
 import re
 import shutil
@@ -74,7 +75,25 @@ def _get_conn() -> sqlite3.Connection:
             file_count INTEGER NOT NULL,
             total_size INTEGER NOT NULL,
             torrent_path TEXT NOT NULL,
+            source_type TEXT NOT NULL DEFAULT 'torrent',
             created_at INTEGER NOT NULL
+        )
+        """
+    )
+    try:
+        conn.execute(
+            "ALTER TABLE torrents ADD COLUMN source_type TEXT NOT NULL DEFAULT 'torrent'"
+        )
+    except sqlite3.OperationalError:
+        pass
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS online_platforms (
+            path TEXT PRIMARY KEY,
+            group_name TEXT NOT NULL,
+            name TEXT NOT NULL,
+            size_text TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
         )
         """
     )
@@ -265,11 +284,149 @@ async def fetch_torrent_url(url: str) -> dict[str, Any]:
     return import_torrent_bytes(raw, filename_hint=hint)
 
 
+MINERVA_BASE_URL = "https://minerva-archive.org"
+MINERVA_CATALOG_GROUPS = ("No-Intro", "Redump")
+
+
+def _parse_human_size(text: str) -> int:
+    m = re.match(r"^\s*([0-9.]+)\s*([KMGT]?B)\s*$", text, re.IGNORECASE)
+    if not m:
+        return 0
+    num = float(m.group(1))
+    unit = m.group(2).upper()
+    mult = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}.get(
+        unit, 1
+    )
+    return int(num * mult)
+
+
+async def fetch_online_catalog(force_refresh: bool = False) -> list[dict[str, Any]]:
+    """Fetch No-Intro and Redump platform list from minerva-archive.org."""
+    with _get_conn() as conn:
+        rows = conn.execute(
+            "SELECT path, group_name, name, size_text, updated_at FROM online_platforms ORDER BY group_name, name"
+        ).fetchall()
+    if rows and not force_refresh:
+        age = time.time() - int(rows[0]["updated_at"])
+        if age < 86400 * 7:
+            return [dict(r) for r in rows]
+
+    entries: list[tuple[str, str, str, str, int]] = []
+    now = int(time.time())
+    pattern = re.compile(
+        r'<a\s+href="(/browse/(?:No-Intro|Redump)/[^"]+)"[^>]*>\s*<strong>([^<]+)/</strong>\s*</a>\s*<span>([^<]+)</span>',
+        re.IGNORECASE,
+    )
+    async with httpx2.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+        for grp in MINERVA_CATALOG_GROUPS:
+            resp = await client.get(f"{MINERVA_BASE_URL}/browse/{grp}/")
+            resp.raise_for_status()
+            for href, raw_name, size_text in pattern.findall(resp.text):
+                entries.append(
+                    (
+                        href,
+                        grp,
+                        html_lib.unescape(raw_name).strip(),
+                        size_text.strip(),
+                        now,
+                    )
+                )
+
+    if entries:
+        with _get_conn() as conn:
+            conn.execute("DELETE FROM online_platforms")
+            conn.executemany(
+                "INSERT INTO online_platforms (path, group_name, name, size_text, updated_at) VALUES (?, ?, ?, ?, ?)",
+                entries,
+            )
+            conn.commit()
+
+    return [
+        {
+            "path": e[0],
+            "group_name": e[1],
+            "name": e[2],
+            "size_text": e[3],
+            "updated_at": e[4],
+        }
+        for e in entries
+    ]
+
+
+async def sync_online_platform(path: str, name: str = "") -> dict[str, Any]:
+    """Fetch all ROM entries for a Minerva platform page and index into SQLite."""
+    clean_path = path.strip()
+    if not clean_path.startswith("/browse/"):
+        raise ValueError("Invalid Minerva catalog path")
+
+    url = f"{MINERVA_BASE_URL}{clean_path}"
+    async with httpx2.AsyncClient(follow_redirects=True, timeout=60.0) as client:
+        resp = await client.get(url)
+        resp.raise_for_status()
+        page_html = resp.text
+
+    pattern = re.compile(
+        r'<a\s+href="/rom\?id=(\d+)"[^>]*>([^<]+)</a>\s*<span>([^<]+)</span>',
+        re.IGNORECASE,
+    )
+    matches = pattern.findall(page_html)
+    if not matches:
+        raise ValueError("No ROM entries found on Minerva platform page")
+
+    torrent_id = f"online:{hashlib.sha1(clean_path.encode('utf-8')).hexdigest()[:16]}"
+    display_name = name.strip() or clean_path.rstrip("/").split("/")[-1]
+    now = int(time.time())
+
+    rows_to_insert: list[tuple[str, int, str, str, int]] = []
+    total_size = 0
+    for rom_id_str, raw_fname, size_text in matches:
+        fname = html_lib.unescape(raw_fname).strip()
+        fsize = _parse_human_size(size_text)
+        total_size += fsize
+        rows_to_insert.append((torrent_id, int(rom_id_str), fname, fname, fsize))
+
+    with _get_conn() as conn:
+        conn.execute("DELETE FROM torrent_files WHERE torrent_id = ?", (torrent_id,))
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO torrents
+                (id, name, info_hash, file_count, total_size, torrent_path, source_type, created_at)
+            VALUES (?, ?, ?, ?, ?, '', 'online', ?)
+            """,
+            (
+                torrent_id,
+                display_name,
+                torrent_id,
+                len(rows_to_insert),
+                total_size,
+                now,
+            ),
+        )
+        conn.executemany(
+            """
+            INSERT INTO torrent_files (torrent_id, file_index, file_path, file_name, size)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            rows_to_insert,
+        )
+        conn.commit()
+
+    return {
+        "id": torrent_id,
+        "name": display_name,
+        "info_hash": torrent_id,
+        "file_count": len(rows_to_insert),
+        "total_size": total_size,
+        "source_type": "online",
+        "created_at": now,
+    }
+
+
 def list_torrents() -> list[dict[str, Any]]:
     with _get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT id, name, info_hash, file_count, total_size, created_at
+            SELECT id, name, info_hash, file_count, total_size, source_type, created_at
             FROM torrents
             ORDER BY created_at DESC, name ASC
             """
@@ -459,7 +616,7 @@ async def start_download(
 
     with _get_conn() as conn:
         trow = conn.execute(
-            "SELECT torrent_path FROM torrents WHERE id = ?", (torrent_id,)
+            "SELECT torrent_path, source_type FROM torrents WHERE id = ?", (torrent_id,)
         ).fetchone()
         frow = conn.execute(
             """
@@ -472,26 +629,49 @@ async def start_download(
     if not trow or not frow:
         raise ValueError("Torrent or file index not found")
 
-    tpath = Path(trow["torrent_path"])
-    if not tpath.exists():
-        raise ValueError("Torrent file missing from disk")
-
     await aria2_client.ensure_running()
 
-    torrent_b64 = base64.b64encode(tpath.read_bytes()).decode("ascii")
     tmp_dir = _tmp_base_dir() / uuid4().hex[:12]
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    gid = await aria2_client.add_torrent(
-        torrent_b64,
-        options={
-            "dir": str(tmp_dir),
-            "select-file": str(file_index),
-            "seed-time": "0",
-            "allow-overwrite": "true",
-            "follow-torrent": "false",
-        },
-    )
+    source_type = trow["source_type"] or "torrent"
+    if source_type == "online":
+        async with httpx2.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+            resp = await client.get(
+                f"{MINERVA_BASE_URL}/rom",
+                params={"id": str(file_index), "format": "json"},
+            )
+            resp.raise_for_status()
+            rom_meta = resp.json()
+        magnet = (rom_meta.get("magnet") or "").strip()
+        if not magnet.startswith("magnet:?"):
+            raise ValueError("Minerva Archive did not return a valid magnet link")
+
+        gid = await aria2_client.add_uri(
+            [magnet],
+            options={
+                "dir": str(tmp_dir),
+                "seed-time": "0",
+                "allow-overwrite": "true",
+                "follow-torrent": "mem",
+            },
+        )
+    else:
+        tpath = Path(trow["torrent_path"])
+        if not tpath.exists():
+            raise ValueError("Torrent file missing from disk")
+
+        torrent_b64 = base64.b64encode(tpath.read_bytes()).decode("ascii")
+        gid = await aria2_client.add_torrent(
+            torrent_b64,
+            options={
+                "dir": str(tmp_dir),
+                "select-file": str(file_index),
+                "seed-time": "0",
+                "allow-overwrite": "true",
+                "follow-torrent": "false",
+            },
+        )
 
     now = int(time.time())
     with _get_conn() as conn:

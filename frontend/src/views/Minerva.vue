@@ -5,12 +5,20 @@ import { RButton, RChip, RIcon } from "@/lib";
 import api from "@/services/api";
 import { formatBytes } from "@/utils";
 
+interface MinervaCatalogItem {
+  path: string;
+  group_name: string;
+  name: string;
+  size_text: string;
+}
+
 interface MinervaTorrent {
   id: string;
   name: string;
   info_hash: string;
   file_count: number;
   total_size: number;
+  source_type?: string;
   created_at: number;
 }
 
@@ -53,6 +61,12 @@ const REGIONS = [
 const snackbar = useSnackbar();
 
 const torrents = ref<MinervaTorrent[]>([]);
+const catalogPlatforms = ref<MinervaCatalogItem[]>([]);
+const catalogFilter = ref<string>("");
+const selectedCatalogPath = ref<string>("");
+const catalogLoading = ref(false);
+const syncingPlatform = ref(false);
+
 const platforms = ref<string[]>([]);
 const selectedTorrentId = ref<string>("");
 const selectedPlatform = ref<string>("");
@@ -86,6 +100,16 @@ const totalPages = computed(() =>
 const hasActiveTasks = computed(() =>
   tasks.value.some((t) => t.status === "downloading"),
 );
+
+const filteredCatalog = computed(() => {
+  const q = catalogFilter.value.trim().toLowerCase();
+  if (!q) return catalogPlatforms.value;
+  return catalogPlatforms.value.filter(
+    (c) =>
+      c.name.toLowerCase().includes(q) ||
+      c.group_name.toLowerCase().includes(q),
+  );
+});
 
 function coverUrl(item: MinervaFile): string {
   const params = new URLSearchParams({
@@ -151,6 +175,65 @@ async function loadTorrents() {
     "/minerva/torrents",
   );
   torrents.value = data.torrents;
+}
+
+async function loadCatalog(refresh = false) {
+  catalogLoading.value = true;
+  try {
+    const { data } = await api.get<{ platforms: MinervaCatalogItem[] }>(
+      "/minerva/catalog",
+      { params: { refresh: refresh ? true : undefined } },
+    );
+    catalogPlatforms.value = data.platforms;
+    if (!selectedCatalogPath.value && data.platforms.length > 0) {
+      const gba = data.platforms.find(
+        (p) => p.name.toLowerCase() === "nintendo - game boy advance",
+      );
+      selectedCatalogPath.value = (gba ?? data.platforms[0])?.path ?? "";
+    }
+  } catch {
+    snackbar.error("載入 Minerva 線上平台清單失敗");
+  } finally {
+    catalogLoading.value = false;
+  }
+}
+
+async function handleSyncCatalog(item?: MinervaCatalogItem) {
+  const target =
+    item ??
+    catalogPlatforms.value.find((p) => p.path === selectedCatalogPath.value);
+  if (!target) return;
+  syncingPlatform.value = true;
+  try {
+    const { data } = await api.post<MinervaTorrent>("/minerva/catalog/sync", {
+      path: target.path,
+      name: target.name,
+    });
+    snackbar.success(
+      `已從 Minerva 載入「${data.name}」（共 ${data.file_count.toLocaleString()} 款遊戲）`,
+    );
+    await loadTorrents();
+    selectedTorrentId.value = data.id;
+    guessPlatformFromTorrent(data.name);
+    await runSearch(1);
+  } catch (err: unknown) {
+    const e = err as { response?: { data?: { detail?: string } } };
+    snackbar.error(e?.response?.data?.detail || "同步 Minerva 平台失敗");
+  } finally {
+    syncingPlatform.value = false;
+  }
+}
+
+function quickPickCatalog(keyword: string) {
+  const found = catalogPlatforms.value.find(
+    (p) => p.name.toLowerCase() === keyword.toLowerCase(),
+  );
+  if (found) {
+    selectedCatalogPath.value = found.path;
+    void handleSyncCatalog(found);
+  } else {
+    catalogFilter.value = keyword;
+  }
 }
 
 async function loadPlatforms() {
@@ -326,7 +409,7 @@ async function handleCancelTask(gid: string) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadTorrents(), loadPlatforms(), loadTasks()]);
+  await Promise.all([loadTorrents(), loadPlatforms(), loadTasks(), loadCatalog()]);
   if (hasActiveTasks.value) {
     startPolling();
   }
@@ -360,11 +443,72 @@ onUnmounted(() => {
       </RChip>
     </header>
 
-    <!-- 1. 種子包管理 -->
+    <!-- 1. Minerva 線上平台與種子庫 -->
     <section class="r-minerva__card">
       <div class="r-minerva__card-head">
-        <h2>1. Minerva 種子索引庫</h2>
-        <div class="r-minerva__import-actions">
+        <h2>1. 選擇 Minerva Archive 平台（免找種子）</h2>
+        <RButton
+          variant="text"
+          size="sm"
+          :disabled="catalogLoading"
+          @click="loadCatalog(true)"
+        >
+          <RIcon name="mdi-refresh" />
+          {{ catalogLoading ? "更新目錄中..." : "更新線上目錄" }}
+        </RButton>
+      </div>
+
+      <div class="r-minerva__regions">
+        <button
+          v-for="qp in [
+            { label: 'GBA', q: 'Nintendo - Game Boy Advance' },
+            { label: 'SFC / SNES', q: 'Nintendo - Super Nintendo Entertainment System' },
+            { label: 'FC / NES', q: 'Nintendo - Nintendo Entertainment System' },
+            { label: 'NDS', q: 'Nintendo - Nintendo DS' },
+            { label: 'N64', q: 'Nintendo - Nintendo 64' },
+            { label: 'PS1', q: 'Sony - PlayStation' },
+            { label: 'PSP', q: 'Sony - PlayStation Portable' },
+          ]"
+          :key="qp.label"
+          type="button"
+          class="r-minerva__region-pill"
+          :disabled="syncingPlatform || catalogLoading"
+          @click="quickPickCatalog(qp.q)"
+        >
+          一鍵載入 {{ qp.label }}
+        </button>
+      </div>
+
+      <div class="r-minerva__row">
+        <input
+          v-model="catalogFilter"
+          type="text"
+          class="r-minerva__input r-minerva__input--sm"
+          placeholder="篩選平台名稱..."
+        />
+        <select v-model="selectedCatalogPath" class="r-minerva__select r-minerva__select--grow">
+          <option
+            v-for="c in filteredCatalog"
+            :key="c.path"
+            :value="c.path"
+          >
+            [{{ c.group_name }}] {{ c.name }} ({{ c.size_text }})
+          </option>
+        </select>
+        <RButton
+          variant="primary"
+          size="sm"
+          :disabled="syncingPlatform || !selectedCatalogPath"
+          @click="handleSyncCatalog()"
+        >
+          <RIcon name="mdi-cloud-download-outline" />
+          {{ syncingPlatform ? "載入遊戲清單中..." : "載入此平台遊戲庫" }}
+        </RButton>
+      </div>
+
+      <details class="r-minerva__details">
+        <summary>進階：手動上傳或抓取 .torrent 檔</summary>
+        <div class="r-minerva__details-body">
           <input
             ref="fileInput"
             type="file"
@@ -372,29 +516,29 @@ onUnmounted(() => {
             class="r-minerva__hidden-input"
             @change="handleTorrentFileChange"
           />
-          <RButton
-            variant="tonal"
-            size="sm"
-            :disabled="importing"
-            @click="fileInput?.click()"
-          >
-            <RIcon name="mdi-file-upload-outline" />
-            上傳 .torrent 檔
-          </RButton>
+          <form class="r-minerva__row" @submit.prevent="handleFetchUrl">
+            <RButton
+              type="button"
+              variant="tonal"
+              size="sm"
+              :disabled="importing"
+              @click="fileInput?.click()"
+            >
+              <RIcon name="mdi-file-upload-outline" />
+              上傳 .torrent 檔
+            </RButton>
+            <input
+              v-model="torrentUrl"
+              type="url"
+              class="r-minerva__input"
+              placeholder="或貼上 .torrent 下載網址"
+            />
+            <RButton type="submit" variant="primary" size="sm" :disabled="importing || !torrentUrl.trim()">
+              {{ importing ? "匯入中..." : "抓取並建立索引" }}
+            </RButton>
+          </form>
         </div>
-      </div>
-
-      <form class="r-minerva__row" @submit.prevent="handleFetchUrl">
-        <input
-          v-model="torrentUrl"
-          type="url"
-          class="r-minerva__input"
-          placeholder="或貼上 .torrent 下載網址（例如 https://minerva-archive.org/.../*.torrent）"
-        />
-        <RButton type="submit" variant="primary" size="sm" :disabled="importing || !torrentUrl.trim()">
-          {{ importing ? "匯入中..." : "抓取並建立索引" }}
-        </RButton>
-      </form>
+      </details>
 
       <div v-if="torrents.length > 0" class="r-minerva__torrents">
         <div
@@ -406,12 +550,12 @@ onUnmounted(() => {
         >
           <span class="r-minerva__torrent-name">{{ t.name }}</span>
           <span class="r-minerva__torrent-meta">
-            {{ t.file_count.toLocaleString() }} 檔 · {{ formatBytes(t.total_size) }}
+            {{ t.file_count.toLocaleString() }} 款 · {{ formatBytes(t.total_size) }}
           </span>
           <button
             type="button"
             class="r-minerva__icon-btn"
-            title="移除種子索引"
+            title="移除索引"
             @click.stop="handleDeleteTorrent(t.id)"
           >
             <RIcon name="mdi-close" />
@@ -419,7 +563,7 @@ onUnmounted(() => {
         </div>
       </div>
       <p v-else class="r-minerva__empty">
-        尚未匯入任何 .torrent 種子檔。請先上傳或貼上網址匯入。
+        點上方任意一個平台（例如「一鍵載入 GBA」），幾秒鐘就能把全部遊戲清單與封面牆帶出來！
       </p>
     </section>
 
@@ -764,6 +908,25 @@ onUnmounted(() => {
 .r-minerva__select {
   flex: 0 0 auto;
   min-width: 110px;
+}
+
+.r-minerva__select--grow {
+  flex: 1;
+  min-width: 240px;
+}
+
+.r-minerva__details {
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+
+.r-minerva__details summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.r-minerva__details-body {
+  margin-top: 0.6rem;
 }
 
 .r-minerva__platform-picker {

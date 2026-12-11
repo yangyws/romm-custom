@@ -115,6 +115,14 @@ class Aria2Client:
             params.append(options)
         return await self.call("aria2.addTorrent", params)
 
+    async def add_uri(
+        self, uris: list[str], options: dict[str, str] | None = None
+    ) -> str:
+        params: list[Any] = [uris]
+        if options:
+            params.append(options)
+        return await self.call("aria2.addUri", params)
+
     async def tell_status(
         self, gid: str, keys: list[str] | None = None
     ) -> dict[str, Any]:
