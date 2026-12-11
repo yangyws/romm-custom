@@ -25,6 +25,7 @@ from logger.logger import log
 ARIA2_STATUS_KEYS = [
     "gid",
     "status",
+    "infoHash",
     "totalLength",
     "completedLength",
     "downloadSpeed",
@@ -33,6 +34,46 @@ ARIA2_STATUS_KEYS = [
     "errorCode",
     "errorMessage",
 ]
+
+
+async def _cleanup_aria2_infohash(info_hash: str, force_gid: str = "") -> None:
+    """Clear stale/finished Aria2 tasks sharing the same infoHash before registering a new one."""
+    ih = info_hash.strip().lower()
+    if not ih:
+        return
+    try:
+        active = await aria2_client.tell_active(["gid", "status", "infoHash"])
+        waiting = await aria2_client.tell_waiting(0, 100, ["gid", "status", "infoHash"])
+        stopped = await aria2_client.tell_stopped(0, 100, ["gid", "status", "infoHash"])
+    except Aria2Error:
+        return
+
+    with _get_conn() as conn:
+        live_gids = {
+            r["gid"]
+            for r in conn.execute(
+                "SELECT gid FROM download_tasks WHERE status IN ('downloading', 'paused')"
+            ).fetchall()
+        }
+
+    for item in [*active, *waiting, *stopped]:
+        if (item.get("infoHash") or "").strip().lower() != ih:
+            continue
+        igid = item["gid"]
+        istatus = item.get("status", "")
+        if istatus in {"active", "waiting", "paused"}:
+            if igid != force_gid and igid in live_gids:
+                raise ValueError(
+                    "同一個平台種子包目前已有另一款遊戲正在下載中，請等它完成或取消後再下載下一款"
+                )
+            try:
+                await aria2_client.force_remove(igid)
+            except Aria2Error:
+                pass
+        try:
+            await aria2_client.remove_download_result(igid)
+        except Aria2Error:
+            pass
 
 
 def _minerva_base() -> Path:
@@ -837,6 +878,10 @@ async def start_download(
         if rom_meta.get("fullPath"):
             full_path = str(rom_meta["fullPath"]).lstrip("./")
 
+        m_ih = re.search(r"btih:([0-9a-fA-F]{40})", magnet)
+        if m_ih:
+            await _cleanup_aria2_infohash(m_ih.group(1))
+
         # Stage 1: fetch ONLY the .torrent metadata so Aria2 never downloads the full pack.
         stage = "metadata"
         gid = await aria2_client.add_uri(
@@ -853,7 +898,10 @@ async def start_download(
         if not tpath.exists():
             raise ValueError("Torrent file missing from disk")
 
-        torrent_b64 = base64.b64encode(tpath.read_bytes()).decode("ascii")
+        raw_bytes = tpath.read_bytes()
+        parsed_t = parse_torrent_bytes(raw_bytes)
+        await _cleanup_aria2_infohash(parsed_t["info_hash"])
+        torrent_b64 = base64.b64encode(raw_bytes).decode("ascii")
         gid = await aria2_client.add_torrent(
             torrent_b64,
             options={
@@ -1180,9 +1228,14 @@ async def _promote_metadata_task(row: sqlite3.Row) -> tuple[str, str, int, str]:
         select_idx, matched_size = matched
 
         try:
+            await aria2_client.force_remove(gid)
+        except Aria2Error:
+            pass
+        try:
             await aria2_client.remove_download_result(gid)
         except Aria2Error:
             pass
+        await _cleanup_aria2_infohash(parsed["info_hash"], force_gid=gid)
 
         torrent_b64 = base64.b64encode(torrent_bytes).decode("ascii")
         new_gid = await aria2_client.add_torrent(

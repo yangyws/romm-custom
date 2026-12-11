@@ -52,8 +52,8 @@ const coverStatus = ref<{
   running: boolean;
 }>({ total: 0, ready: 0, miss: 0, done: 0, running: false });
 const coverRatePerSec = ref(0);
-let prevCoverDone: number | null = null;
-let prevCoverAt: number | null = null;
+let coverSessionStartDone: number | null = null;
+let coverSessionStartAt: number | null = null;
 const startingPrefetch = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -361,19 +361,19 @@ async function loadCoverStatus() {
       running: boolean;
     }>(`/minerva/covers/status/${props.platform.id}`);
     const now = Date.now();
-    if (
-      prevCoverDone !== null &&
-      prevCoverAt !== null &&
-      data.done > prevCoverDone &&
-      now > prevCoverAt
-    ) {
-      const dt = (now - prevCoverAt) / 1000;
-      coverRatePerSec.value = Number(((data.done - prevCoverDone) / dt).toFixed(1));
-    } else if (!data.running) {
+    if (data.running) {
+      if (coverSessionStartDone === null || coverSessionStartAt === null || data.done < coverSessionStartDone) {
+        coverSessionStartDone = data.done;
+        coverSessionStartAt = now;
+      } else if (data.done > coverSessionStartDone && now > coverSessionStartAt) {
+        const dt = (now - coverSessionStartAt) / 1000;
+        coverRatePerSec.value = Number(((data.done - coverSessionStartDone) / dt).toFixed(1));
+      }
+    } else {
+      coverSessionStartDone = null;
+      coverSessionStartAt = null;
       coverRatePerSec.value = 0;
     }
-    prevCoverDone = data.done;
-    prevCoverAt = now;
     coverStatus.value = data;
   } catch {
     // ignore transient error
@@ -425,8 +425,8 @@ function formatEta(sec: number | null): string {
 watch(
   () => props.platform.id,
   () => {
-    prevCoverDone = null;
-    prevCoverAt = null;
+    coverSessionStartDone = null;
+    coverSessionStartAt = null;
     coverRatePerSec.value = 0;
     void loadCatalogAndSynced();
     void loadPlatformTasks();
@@ -537,7 +537,7 @@ onUnmounted(() => {
                   ),
                 )
               }}</template
-            >...
+            ><template v-else> · 計算速度中...</template>
           </template>
         </span>
         <RButton
