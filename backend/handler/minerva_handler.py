@@ -751,7 +751,8 @@ async def sync_catalog_to_library(
     """Import Minerva platform games into RomM `roms` table with missing_from_fs=True."""
     from sqlalchemy import select
 
-    from handler.database import db_platform_handler, db_rom_handler
+    from handler.database import db_platform_handler
+    from handler.database.base_handler import sync_session
     from handler.database.roms_handler import FILTER_VALUES_BUMP_KEY
     from models.rom import Rom
 
@@ -778,7 +779,7 @@ async def sync_catalog_to_library(
     added = 0
     skipped = 0
 
-    with db_rom_handler.session() as session:
+    with sync_session.begin() as session:
         existing_rows = session.scalars(
             select(Rom.fs_name).where(Rom.platform_id == platform.id)
         ).all()
@@ -836,11 +837,11 @@ def clear_missing_library_roms(platform_id: int) -> int:
     """Delete un-downloaded (missing_from_fs=True) ROM stubs for a platform."""
     from sqlalchemy import delete
 
-    from handler.database import db_rom_handler
+    from handler.database.base_handler import sync_session
     from handler.database.roms_handler import FILTER_VALUES_BUMP_KEY
     from models.rom import Rom
 
-    with db_rom_handler.session() as session:
+    with sync_session.begin() as session:
         res = session.execute(
             delete(Rom).where(
                 Rom.platform_id == platform_id,
