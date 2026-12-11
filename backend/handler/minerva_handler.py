@@ -601,6 +601,130 @@ async def get_or_fetch_cover(system_name: str, file_name: str) -> Path | None:
     return None
 
 
+_COVER_PREFETCH_TASKS: dict[int, asyncio.Task[None]] = {}
+
+
+def _parse_minerva_cover_url(url_cover: str) -> tuple[str, str] | None:
+    if not url_cover or not url_cover.startswith("/api/minerva/cover"):
+        return None
+    from urllib.parse import parse_qs, urlparse
+
+    qs = parse_qs(urlparse(url_cover).query)
+    name = (qs.get("name") or [""])[0]
+    system = (qs.get("system") or [""])[0]
+    if not name or not system:
+        return None
+    return system, name
+
+
+def _list_platform_cover_targets(platform_id: int) -> list[tuple[str, str]]:
+    from sqlalchemy import select
+    from handler.database.base_handler import sync_session
+    from models.rom import Rom
+
+    with sync_session.begin() as session:
+        urls = session.scalars(
+            select(Rom.url_cover).where(
+                Rom.platform_id == platform_id,
+                Rom.url_cover.like("/api/minerva/cover%"),
+            )
+        ).all()
+    targets: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for u in urls:
+        parsed = _parse_minerva_cover_url(u or "")
+        if parsed and parsed not in seen:
+            seen.add(parsed)
+            targets.append(parsed)
+    return targets
+
+
+def get_cover_prefetch_status(platform_id: int) -> dict[str, Any]:
+    targets = _list_platform_cover_targets(platform_id)
+    covers = _covers_dir()
+    ready = 0
+    miss = 0
+    now = time.time()
+    for system_name, file_name in targets:
+        stem = _libretro_sanitize_stem(file_name)
+        key = hashlib.sha1(f"v2:{system_name}/{stem}".encode("utf-8")).hexdigest()
+        img_path = covers / f"{key}.png"
+        miss_path = covers / f"{key}.miss"
+        if img_path.is_file():
+            ready += 1
+        elif miss_path.is_file() and (now - miss_path.stat().st_mtime) < 86400:
+            miss += 1
+    task = _COVER_PREFETCH_TASKS.get(platform_id)
+    running = bool(task and not task.done())
+    return {
+        "platform_id": platform_id,
+        "total": len(targets),
+        "ready": ready,
+        "miss": miss,
+        "done": ready + miss,
+        "running": running,
+    }
+
+
+async def _run_cover_prefetch(platform_id: int) -> None:
+    targets = _list_platform_cover_targets(platform_id)
+    if not targets:
+        return
+    covers = _covers_dir()
+    now = time.time()
+    pending: list[tuple[str, str, Path, Path]] = []
+    for system_name, file_name in targets:
+        stem = _libretro_sanitize_stem(file_name)
+        key = hashlib.sha1(f"v2:{system_name}/{stem}".encode("utf-8")).hexdigest()
+        img_path = covers / f"{key}.png"
+        miss_path = covers / f"{key}.miss"
+        if img_path.is_file():
+            continue
+        if miss_path.is_file() and (now - miss_path.stat().st_mtime) < 86400:
+            continue
+        pending.append((system_name, file_name, img_path, miss_path))
+
+    if not pending:
+        return
+
+    sem = asyncio.Semaphore(10)
+    async with httpx2.AsyncClient(follow_redirects=True, timeout=5.0) as client:
+        async def _fetch_one(system_name: str, file_name: str, img_path: Path, miss_path: Path) -> None:
+            stem = _libretro_sanitize_stem(file_name)
+            gh_repo = system_name.replace(" ", "_")
+            encoded_file = quote(f"{stem}.png", safe="()!,'")
+            async with sem:
+                for art_type in ("Named_Boxarts", "Named_Snaps"):
+                    urls = [
+                        f"https://raw.githubusercontent.com/libretro-thumbnails/{gh_repo}/master/{art_type}/{encoded_file}",
+                        f"https://thumbnails.libretro.com/{quote(system_name, safe='')}/{art_type}/{quote(stem + '.png', safe='')}",
+                    ]
+                    for url in urls:
+                        try:
+                            resp = await client.get(url)
+                            if resp.status_code == 200 and resp.content.startswith(b"\x89PNG"):
+                                img_path.write_bytes(resp.content)
+                                miss_path.unlink(missing_ok=True)
+                                return
+                        except Exception:
+                            continue
+                miss_path.touch()
+
+        await asyncio.gather(
+            *(_fetch_one(s, f, ip, mp) for s, f, ip, mp in pending),
+            return_exceptions=True,
+        )
+
+
+def start_cover_prefetch(platform_id: int) -> dict[str, Any]:
+    existing = _COVER_PREFETCH_TASKS.get(platform_id)
+    if not existing or existing.done():
+        _COVER_PREFETCH_TASKS[platform_id] = asyncio.create_task(
+            _run_cover_prefetch(platform_id)
+        )
+    return get_cover_prefetch_status(platform_id)
+
+
 # ── Library platform folders & Aria2 download lifecycle ──────────────────────
 
 
@@ -876,6 +1000,8 @@ async def sync_catalog_to_library(
             (int(platform_id), path),
         )
         conn.commit()
+
+    start_cover_prefetch(platform.id)
 
     return {
         "platform_id": platform.id,

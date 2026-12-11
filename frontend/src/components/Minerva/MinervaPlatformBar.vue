@@ -44,6 +44,14 @@ const loadingCatalog = ref(false);
 const togglingPaths = ref<string[]>([]);
 const showNonGamePacks = ref(false);
 const tasks = ref<MinervaTask[]>([]);
+const coverStatus = ref<{
+  total: number;
+  ready: number;
+  miss: number;
+  done: number;
+  running: boolean;
+}>({ total: 0, ready: 0, miss: 0, done: 0, running: false });
+const startingPrefetch = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 const PLATFORM_ALIASES: Record<string, string[]> = {
@@ -340,6 +348,40 @@ async function loadPlatformTasks() {
   }
 }
 
+async function loadCoverStatus() {
+  try {
+    const { data } = await api.get<{
+      total: number;
+      ready: number;
+      miss: number;
+      done: number;
+      running: boolean;
+    }>(`/minerva/covers/status/${props.platform.id}`);
+    coverStatus.value = data;
+  } catch {
+    // ignore transient error
+  }
+}
+
+async function startCoverPrefetch() {
+  startingPrefetch.value = true;
+  try {
+    const { data } = await api.post<{
+      total: number;
+      ready: number;
+      miss: number;
+      done: number;
+      running: boolean;
+    }>(`/minerva/covers/prefetch/${props.platform.id}`);
+    coverStatus.value = data;
+    snackbar.success("已啟動背景批次預抓封面");
+  } catch {
+    snackbar.error("啟動背景預抓封面失敗");
+  } finally {
+    startingPrefetch.value = false;
+  }
+}
+
 async function pauseTask(gid: string) {
   await api.post(`/minerva/tasks/${gid}/pause`);
   await loadPlatformTasks();
@@ -368,6 +410,7 @@ watch(
   () => {
     void loadCatalogAndSynced();
     void loadPlatformTasks();
+    void loadCoverStatus();
   },
   { immediate: true },
 );
@@ -375,6 +418,9 @@ watch(
 onMounted(() => {
   pollTimer = setInterval(() => {
     void loadPlatformTasks();
+    if (coverStatus.value.running || coverStatus.value.done < coverStatus.value.total) {
+      void loadCoverStatus();
+    }
   }, 2500);
 });
 
@@ -453,6 +499,34 @@ onUnmounted(() => {
           <RIcon name="mdi-refresh" />
           {{ loadingCatalog ? "載入目錄中..." : "更新 Minerva 線上目錄" }}
         </RButton>
+      </div>
+    </div>
+
+    <div v-if="coverStatus.total > 0" class="r-minerva-bar__covers">
+      <div class="r-minerva-bar__covers-top">
+        <span class="r-minerva-bar__covers-text">
+          封面快取進度：<strong>{{ coverStatus.done }} / {{ coverStatus.total }}</strong>
+          （有圖 {{ coverStatus.ready }} · 無圖 {{ coverStatus.miss }}）
+          <template v-if="coverStatus.running"> · 背景抓取中...</template>
+        </span>
+        <RButton
+          v-if="!coverStatus.running && coverStatus.done < coverStatus.total"
+          variant="tonal"
+          size="sm"
+          :disabled="startingPrefetch"
+          @click="startCoverPrefetch"
+        >
+          <RIcon name="mdi-image-sync-outline" />
+          {{ startingPrefetch ? "啟動中..." : "背景預抓封面" }}
+        </RButton>
+      </div>
+      <div class="r-minerva-bar__track">
+        <div
+          class="r-minerva-bar__fill r-minerva-bar__fill--cover"
+          :style="{
+            width: `${coverStatus.total > 0 ? Math.min(100, Math.round((coverStatus.done / coverStatus.total) * 100)) : 0}%`,
+          }"
+        />
       </div>
     </div>
 
@@ -685,5 +759,30 @@ onUnmounted(() => {
   height: 100%;
   background: var(--r-color-primary);
   transition: width 0.25s ease;
+}
+
+.r-minerva-bar__covers {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--r-color-on-surface) 8%, transparent);
+}
+
+.r-minerva-bar__covers-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.r-minerva-bar__covers-text {
+  font-size: 12px;
+  color: var(--r-color-on-surface-variant);
+}
+
+.r-minerva-bar__fill--cover {
+  background: linear-gradient(90deg, #38bdf8, #34d399);
 }
 </style>

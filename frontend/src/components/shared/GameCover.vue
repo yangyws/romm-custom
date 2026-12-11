@@ -229,10 +229,14 @@ onMounted(() => {
   // A cached cover can already be decoded before the load listener binds,
   // mark it loaded so the reveal still resolves (it bloom-snaps from the
   // soft initial paint instead of getting stuck blurred).
-  if (imgEl.value?.complete && imgEl.value.naturalWidth > 0) {
-    coverLoaded.value = true;
-    if (activeSrc.value) revealedCoverSrcs.add(activeSrc.value);
-    measureNaturalRatio();
+  if (imgEl.value?.complete) {
+    if (imgEl.value.naturalWidth > 0) {
+      coverLoaded.value = true;
+      if (activeSrc.value) revealedCoverSrcs.add(activeSrc.value);
+      measureNaturalRatio();
+    } else if (art.coverUrl.value) {
+      failedCoverUrl.value = art.coverUrl.value;
+    }
   }
 });
 

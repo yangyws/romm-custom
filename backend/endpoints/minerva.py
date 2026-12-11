@@ -282,6 +282,16 @@ async def init_empty_library_platforms(request: Request):
     return await minerva_handler.init_empty_platforms()
 
 
+@protected_route(router.get, "/covers/status/{platform_id}", [Scope.PLATFORMS_READ])
+async def get_cover_prefetch_status(request: Request, platform_id: int):
+    return minerva_handler.get_cover_prefetch_status(platform_id)
+
+
+@protected_route(router.post, "/covers/prefetch/{platform_id}", [Scope.PLATFORMS_WRITE])
+async def start_cover_prefetch(request: Request, platform_id: int):
+    return minerva_handler.start_cover_prefetch(platform_id)
+
+
 @protected_route(router.post, "/download-rom/{rom_id}", [Scope.ROMS_WRITE])
 async def download_rom_by_id(request: Request, rom_id: int):
     try:
