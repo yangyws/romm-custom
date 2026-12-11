@@ -1,7 +1,7 @@
 {
   "name": "romm",
   "private": true,
-  "version": "0.0.1",
+  "version": "5.5.2",
   "author": "Zurdi <https://github.com/zurdi15>",
   "description": "A beautiful, powerful, self-hosted ROM manager",
   "license": "AGPL-3.0-only",

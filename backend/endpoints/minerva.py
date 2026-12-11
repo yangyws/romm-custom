@@ -27,12 +27,12 @@ class DownloadPayload(BaseModel):
     platform_folder: str = Field(..., min_length=1)
 
 
-@protected_route(router.get("/torrents"), [Scope.ROMS_WRITE])
+@protected_route(router.get, "/torrents", [Scope.ROMS_WRITE])
 async def get_torrents(request: Request):
     return {"torrents": minerva_handler.list_torrents()}
 
 
-@protected_route(router.post("/torrents/upload"), [Scope.ROMS_WRITE])
+@protected_route(router.post, "/torrents/upload", [Scope.ROMS_WRITE])
 async def upload_torrent(
     request: Request,
     file: Annotated[UploadFile, File(...)],
@@ -53,7 +53,7 @@ async def upload_torrent(
     return info
 
 
-@protected_route(router.post("/torrents/fetch"), [Scope.ROMS_WRITE])
+@protected_route(router.post, "/torrents/fetch", [Scope.ROMS_WRITE])
 async def fetch_torrent(
     request: Request,
     payload: FetchTorrentPayload,
@@ -67,14 +67,14 @@ async def fetch_torrent(
         ) from exc
 
 
-@protected_route(router.delete("/torrents/{torrent_id}"), [Scope.ROMS_WRITE])
+@protected_route(router.delete, "/torrents/{torrent_id}", [Scope.ROMS_WRITE])
 async def delete_torrent(request: Request, torrent_id: str):
     if not minerva_handler.delete_torrent(torrent_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Torrent not found")
     return {"deleted": True}
 
 
-@protected_route(router.get("/search"), [Scope.ROMS_WRITE])
+@protected_route(router.get, "/search", [Scope.ROMS_WRITE])
 async def search_minerva(
     request: Request,
     q: str = Query(default="", max_length=200),
@@ -87,12 +87,12 @@ async def search_minerva(
     )
 
 
-@protected_route(router.get("/platforms"), [Scope.ROMS_WRITE])
+@protected_route(router.get, "/platforms", [Scope.ROMS_WRITE])
 async def get_library_platforms(request: Request):
     return {"platforms": minerva_handler.list_library_platforms()}
 
 
-@protected_route(router.post("/download"), [Scope.ROMS_WRITE])
+@protected_route(router.post, "/download", [Scope.ROMS_WRITE])
 async def start_download(request: Request, payload: DownloadPayload):
     try:
         return await minerva_handler.start_download(
@@ -112,12 +112,12 @@ async def start_download(request: Request, payload: DownloadPayload):
         ) from exc
 
 
-@protected_route(router.get("/tasks"), [Scope.ROMS_WRITE])
+@protected_route(router.get, "/tasks", [Scope.ROMS_WRITE])
 async def get_tasks(request: Request):
     return await minerva_handler.sync_and_list_tasks()
 
 
-@protected_route(router.delete("/tasks/{gid}"), [Scope.ROMS_WRITE])
+@protected_route(router.delete, "/tasks/{gid}", [Scope.ROMS_WRITE])
 async def cancel_task(request: Request, gid: str):
     if not await minerva_handler.cancel_task(gid):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
