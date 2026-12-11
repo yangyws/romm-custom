@@ -13,20 +13,23 @@ export default defineStore("platforms", {
     filterText: "" as string,
     fetchingPlatforms: false as boolean,
     platformsRequest: null as Promise<Platform[]> | null,
+    showEmptyPlatforms:
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem("romm_show_empty_platforms") === "1",
   }),
 
   getters: {
     totalGames: ({ allPlatforms: value }) =>
       value.reduce((count, p) => count + p.rom_count, 0),
-    filledPlatforms: ({ allPlatforms: all }) =>
+    filledPlatforms: ({ allPlatforms: all, showEmptyPlatforms }) =>
       all
-        .filter((p) => p.rom_count > 0)
+        .filter((p) => showEmptyPlatforms || p.rom_count > 0)
         .sort((a, b) => a.display_name.localeCompare(b.display_name)),
-    filteredPlatforms: ({ allPlatforms: all, filterText }) =>
+    filteredPlatforms: ({ allPlatforms: all, filterText, showEmptyPlatforms }) =>
       all
         .filter(
           (p) =>
-            p.rom_count > 0 &&
+            (showEmptyPlatforms || p.rom_count > 0) &&
             p.display_name.toLowerCase().includes(filterText.toLowerCase()),
         )
         .sort((a, b) => a.display_name.localeCompare(b.display_name)),
@@ -38,6 +41,12 @@ export default defineStore("platforms", {
   },
 
   actions: {
+    setShowEmptyPlatforms(enabled: boolean) {
+      this.showEmptyPlatforms = enabled;
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem("romm_show_empty_platforms", enabled ? "1" : "0");
+      }
+    },
     _reorder() {
       this.allPlatforms = uniqueBy(this.allPlatforms, (p) => p.id).sort(
         (a, b) => {

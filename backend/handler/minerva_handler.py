@@ -621,6 +621,25 @@ def list_library_platforms() -> list[str]:
     )
 
 
+async def init_empty_platforms() -> dict[str, Any]:
+    """Ensure every folder under /romm/library/roms has a Platform record in DB."""
+    from handler.database import db_platform_handler
+    from handler.scan_handler import scan_platform
+
+    folders = list_library_platforms()
+    existing_slugs = {
+        p.fs_slug for p in db_platform_handler.get_platforms()
+    }
+    created: list[str] = []
+    for fs_slug in folders:
+        if fs_slug in existing_slugs:
+            continue
+        scanned = await scan_platform(fs_slug, [fs_slug])
+        db_platform_handler.add_platform(scanned)
+        created.append(fs_slug)
+    return {"created": created, "total_folders": len(folders)}
+
+
 def list_downloaded_files(platform_folder: str) -> list[str]:
     cleaned = platform_folder.strip().strip("/\\")
     if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:

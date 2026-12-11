@@ -4,7 +4,7 @@ import { useSnackbar } from "@/composables/useSnackbar";
 import { RButton, RIcon } from "@/lib";
 import api from "@/services/api";
 import platformApi from "@/services/api/platform";
-import type { Platform } from "@/stores/platforms";
+import storePlatforms, { type Platform } from "@/stores/platforms";
 
 interface MinervaCatalogItem {
   path: string;
@@ -39,6 +39,7 @@ const PLATFORM_MAP: Array<[string[], string]> = [
 ];
 
 const snackbar = useSnackbar();
+const platformsStore = storePlatforms();
 
 const rommPlatforms = ref<Platform[]>([]);
 const selectedPlatformId = ref<number | null>(null);
@@ -50,6 +51,29 @@ const selectedRegion = ref("USA");
 const loading = ref(false);
 const syncing = ref(false);
 const clearing = ref(false);
+const initializingPlatforms = ref(false);
+
+async function handleInitEmptyPlatforms() {
+  initializingPlatforms.value = true;
+  try {
+    const { data } = await api.post<{ created: string[]; total_folders: number }>(
+      "/minerva/platforms/init-empty",
+    );
+    platformsStore.setShowEmptyPlatforms(true);
+    const platforms = await platformsStore.fetchPlatforms({ force: true });
+    rommPlatforms.value = platforms;
+    snackbar.success(
+      data.created.length > 0
+        ? `已建立 ${data.created.length} 個新平台（${data.created.join(", ")}）並顯示於側邊欄`
+        : `所有資料夾（共 ${data.total_folders} 個）都已在平台清單中，已開啟側邊欄顯示`,
+    );
+  } catch (err: unknown) {
+    const e = err as { response?: { data?: { detail?: string } } };
+    snackbar.error(e?.response?.data?.detail || "初始化平台資料夾失敗");
+  } finally {
+    initializingPlatforms.value = false;
+  }
+}
 const lastResult = ref<{
   platform_name: string;
   added: number;
@@ -173,6 +197,30 @@ onMounted(() => {
       </p>
     </header>
 
+    <div class="r-minerva-sync__toggle-bar">
+      <label class="r-minerva-sync__switch">
+        <input
+          type="checkbox"
+          :checked="platformsStore.showEmptyPlatforms"
+          @change="
+            platformsStore.setShowEmptyPlatforms(
+              ($event.target as HTMLInputElement).checked,
+            )
+          "
+        />
+        <span>在側邊欄顯示空白平台（含尚未匯入遊戲的新建資料夾，方便點選雲端清單）</span>
+      </label>
+      <RButton
+        variant="tonal"
+        size="sm"
+        :disabled="initializingPlatforms"
+        @click="handleInitEmptyPlatforms"
+      >
+        <RIcon name="mdi-folder-plus-outline" />
+        {{ initializingPlatforms ? "建立中..." : "一鍵建立所有空白資料夾平台" }}
+      </RButton>
+    </div>
+
     <div class="r-minerva-sync__form">
       <div class="r-minerva-sync__field">
         <label>1. 選擇要更新的 RomM 平台</label>
@@ -256,6 +304,26 @@ onMounted(() => {
   opacity: 0.78;
   font-size: 0.88rem;
   line-height: 1.5;
+}
+
+.r-minerva-sync__toggle-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--r-color-surface-variant) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--r-color-on-surface) 10%, transparent);
+}
+
+.r-minerva-sync__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
 }
 
 .r-minerva-sync__form {

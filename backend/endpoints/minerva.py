@@ -277,6 +277,11 @@ async def get_rom_availability(request: Request, rom_id: int):
     return {"available": minerva_handler.check_rom_availability(rom_id)}
 
 
+@protected_route(router.post, "/platforms/init-empty", [Scope.PLATFORMS_WRITE])
+async def init_empty_library_platforms(request: Request):
+    return await minerva_handler.init_empty_platforms()
+
+
 @protected_route(router.post, "/download-rom/{rom_id}", [Scope.ROMS_WRITE])
 async def download_rom_by_id(request: Request, rom_id: int):
     try:
