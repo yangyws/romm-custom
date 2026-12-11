@@ -837,7 +837,7 @@ def clear_missing_library_roms(platform_id: int) -> int:
     from sqlalchemy import delete
 
     from handler.database import db_rom_handler
-    from handler.database.base_handler import FILTER_VALUES_BUMP_KEY
+    from handler.database.roms_handler import FILTER_VALUES_BUMP_KEY
     from models.rom import Rom
 
     with db_rom_handler.session() as session:
