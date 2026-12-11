@@ -24,6 +24,7 @@ import { useUISettings } from "@/composables/useUISettings";
 import { RButton, RIcon, RTag, RTooltip } from "@/lib";
 import api from "@/services/api";
 import romApi from "@/services/api/rom";
+import storeGalleryRoms from "@/stores/galleryRoms";
 import storeRoms, { type DetailedRom } from "@/stores/roms";
 import { formatBytes } from "@/utils";
 import { versionedResourceUrl } from "@/utils/romFiles";
@@ -50,6 +51,7 @@ const actions = useGameActions(() => props.rom);
 const { showLogoTitle } = useUISettings();
 const snackbar = useSnackbar();
 const romsStore = storeRoms();
+const galleryRomsStore = storeGalleryRoms();
 
 interface MinervaRomTask {
   gid: string;
@@ -125,6 +127,8 @@ async function pollBtTask() {
       }
       const { data: freshRom } = await romApi.getRom({ id: props.rom.id });
       romsStore.cacheDetailedRom(freshRom);
+      romsStore.update(freshRom);
+      galleryRomsStore.update(freshRom);
     } else if (found && found.status === "error") {
       if (btPollTimer) {
         clearInterval(btPollTimer);
