@@ -286,6 +286,11 @@ defineExpose({
       :identified="identified"
     />
 
+    <div v-if="showingImage && !coverLoaded" class="game-cover__loading">
+      <span class="game-cover__spinner" />
+      <span>載入封面中...</span>
+    </div>
+
     <!-- Hover video (miximage): crossfades over the still mix image. -->
     <video
       v-if="art.videoUrl.value"
@@ -352,6 +357,36 @@ defineExpose({
 }
 .game-cover__img--behind {
   opacity: 0;
+}
+
+.game-cover__loading {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 11px;
+  color: rgba(226, 232, 240, 0.78);
+  background: rgba(15, 23, 42, 0.35);
+  pointer-events: none;
+}
+
+.game-cover__spinner {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid rgba(148, 163, 184, 0.3);
+  border-top-color: #7dd3fc;
+  animation: game-cover-spin 0.8s linear infinite;
+}
+
+@keyframes game-cover-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* Blur-up "bloom": the cover lands soft, a touch oversaturated/bright and
