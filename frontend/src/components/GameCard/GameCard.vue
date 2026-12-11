@@ -455,8 +455,9 @@ function onCardKeydown(e: KeyboardEvent) {
         >
           <RIcon
             :name="rom.missing_from_fs ? 'mdi-cloud-outline' : 'mdi-harddisk'"
-            :size="13"
+            :size="12"
           />
+          <span>{{ rom.missing_from_fs ? "雲端" : "本地" }}</span>
         </div>
 
         <RButton
@@ -700,15 +701,18 @@ function onCardKeydown(e: KeyboardEvent) {
   position: absolute;
   top: 7px;
   right: 7px;
-  z-index: 2;
+  z-index: 5;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--r-color-overlay-scrim-strong);
-  border: 1px solid var(--r-color-overlay-border);
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   pointer-events: none;
 }
 
@@ -717,11 +721,11 @@ function onCardKeydown(e: KeyboardEvent) {
 }
 
 .r-gc__storage-badge--cloud {
-  color: #7dd3fc;
+  background: rgba(2, 132, 199, 0.9);
 }
 
 .r-gc__storage-badge--local {
-  color: #6ee7b7;
+  background: rgba(5, 150, 105, 0.9);
 }
 
 /* Platform badge */
