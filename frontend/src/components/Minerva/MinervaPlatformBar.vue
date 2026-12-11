@@ -355,7 +355,9 @@ onUnmounted(() => {
             :size="14"
           />
           <span>[{{ item.group_name }}] {{ item.name }}</span>
-          <span class="r-minerva-bar__size">{{ item.size_text }}</span>
+          <span class="r-minerva-bar__size">
+            {{ togglingPath === item.path ? "處理中..." : item.size_text }}
+          </span>
         </button>
 
         <RButton
@@ -475,26 +477,33 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 11px;
+  padding: 5px 12px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--r-color-on-surface) 18%, transparent);
-  background: color-mix(in srgb, var(--r-color-surface-variant) 55%, transparent);
-  color: var(--r-color-on-surface);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.45);
+  color: rgba(226, 232, 240, 0.85);
   font-size: 12px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .r-minerva-bar__chip:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--r-color-on-surface) 40%, transparent);
+  border-color: rgba(125, 211, 252, 0.65);
+  background: rgba(30, 41, 59, 0.75);
+  color: #ffffff;
 }
 
 .r-minerva-bar__chip--active {
-  background: #f8fafc;
-  color: #0f172a;
-  border-color: #ffffff;
-  font-weight: 600;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+  background: linear-gradient(135deg, #2563eb, #0ea5e9);
+  color: #ffffff;
+  border-color: #7dd3fc;
+  font-weight: 700;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.45);
+}
+
+.r-minerva-bar__chip--active:hover:not(:disabled) {
+  background: linear-gradient(135deg, #1d4ed8, #0284c7);
+  border-color: #bae6fd;
 }
 
 .r-minerva-bar__chip:disabled {
