@@ -553,7 +553,7 @@ async def get_or_fetch_cover(system_name: str, file_name: str) -> Path | None:
     if not system_name or not file_name:
         return None
     stem = _libretro_sanitize_stem(file_name)
-    key = hashlib.sha1(f"{system_name}/{stem}".encode("utf-8")).hexdigest()
+    key = hashlib.sha1(f"v2:{system_name}/{stem}".encode("utf-8")).hexdigest()
     covers = _covers_dir()
     img_path = covers / f"{key}.png"
     miss_path = covers / f"{key}.miss"
@@ -563,20 +563,23 @@ async def get_or_fetch_cover(system_name: str, file_name: str) -> Path | None:
     if miss_path.is_file() and (time.time() - miss_path.stat().st_mtime) < 86400:
         return None
 
+    gh_repo = system_name.replace(" ", "_")
+    encoded_file = quote(f"{stem}.png", safe="()!,'")
     async with httpx2.AsyncClient(follow_redirects=True, timeout=10.0) as client:
         for art_type in ("Named_Boxarts", "Named_Snaps"):
-            url = (
-                "https://thumbnails.libretro.com/"
-                f"{quote(system_name, safe='')}/{art_type}/{quote(stem + '.png', safe='')}"
-            )
-            try:
-                resp = await client.get(url)
-                if resp.status_code == 200 and resp.content.startswith(b"\x89PNG"):
-                    img_path.write_bytes(resp.content)
-                    miss_path.unlink(missing_ok=True)
-                    return img_path
-            except Exception:
-                continue
+            urls = [
+                f"https://raw.githubusercontent.com/libretro-thumbnails/{gh_repo}/master/{art_type}/{encoded_file}",
+                f"https://thumbnails.libretro.com/{quote(system_name, safe='')}/{art_type}/{quote(stem + '.png', safe='')}",
+            ]
+            for url in urls:
+                try:
+                    resp = await client.get(url)
+                    if resp.status_code == 200 and resp.content.startswith(b"\x89PNG"):
+                        img_path.write_bytes(resp.content)
+                        miss_path.unlink(missing_ok=True)
+                        return img_path
+                except Exception:
+                    continue
 
     miss_path.touch()
     return None

@@ -542,8 +542,8 @@ onUnmounted(() => {
       </RChip>
     </header>
 
-    <!-- 1. Minerva 線上平台與種子庫 -->
-    <section class="r-minerva__card">
+    <!-- 1. Minerva 線上平台與種子庫（僅在獨立頁面顯示，在平台內頁隱藏） -->
+    <section v-if="!lockedPlatform" class="r-minerva__card">
       <div class="r-minerva__card-head">
         <h2>1. 選擇 Minerva Archive 平台（免找種子）</h2>
         <RButton
