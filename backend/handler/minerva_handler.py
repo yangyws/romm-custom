@@ -968,7 +968,7 @@ async def sync_and_list_tasks() -> dict[str, Any]:
         seeders = 0
 
         a = aria2_map.get(gid)
-        if a and db_status == "downloading":
+        if a and db_status in {"downloading", "paused"}:
             a_status = a.get("status", "active")
             total_len = int(a.get("totalLength") or total_len or 0)
             completed_len = int(a.get("completedLength") or 0)
@@ -987,6 +987,23 @@ async def sync_and_list_tasks() -> dict[str, Any]:
                 if db_status == "completed":
                     completed_len = total_len
                     speed = 0
+            elif a_status == "paused":
+                db_status = "paused"
+                speed = 0
+                with _get_conn() as conn:
+                    conn.execute(
+                        "UPDATE download_tasks SET status = 'paused' WHERE gid = ?",
+                        (gid,),
+                    )
+                    conn.commit()
+            elif a_status == "active" and db_status == "paused":
+                db_status = "downloading"
+                with _get_conn() as conn:
+                    conn.execute(
+                        "UPDATE download_tasks SET status = 'downloading' WHERE gid = ?",
+                        (gid,),
+                    )
+                    conn.commit()
             elif a_status == "error":
                 db_status = "error"
                 err_msg = a.get("errorMessage") or f"Aria2 error {a.get('errorCode', '')}"
@@ -1032,6 +1049,26 @@ async def sync_and_list_tasks() -> dict[str, Any]:
         )
 
     return {"aria2_connected": aria2_ok, "tasks": tasks_out}
+
+
+async def pause_task(gid: str) -> dict[str, Any]:
+    await aria2_client.ensure_running()
+    await aria2_client.force_pause(gid)
+    with _get_conn() as conn:
+        conn.execute("UPDATE download_tasks SET status = 'paused' WHERE gid = ?", (gid,))
+        conn.commit()
+    return {"gid": gid, "status": "paused"}
+
+
+async def resume_task(gid: str) -> dict[str, Any]:
+    await aria2_client.ensure_running()
+    await aria2_client.unpause(gid)
+    with _get_conn() as conn:
+        conn.execute(
+            "UPDATE download_tasks SET status = 'downloading' WHERE gid = ?", (gid,)
+        )
+        conn.commit()
+    return {"gid": gid, "status": "downloading"}
 
 
 async def cancel_task(gid: str) -> bool:

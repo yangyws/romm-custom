@@ -109,6 +109,28 @@ async function startMinervaBtDownload() {
   }
 }
 
+async function pauseBtTask() {
+  if (!btTask.value) return;
+  await api.post(`/minerva/tasks/${btTask.value.gid}/pause`);
+  await pollBtTask();
+}
+
+async function resumeBtTask() {
+  if (!btTask.value) return;
+  await api.post(`/minerva/tasks/${btTask.value.gid}/resume`);
+  await pollBtTask();
+}
+
+async function cancelBtTask() {
+  if (!btTask.value) return;
+  await api.delete(`/minerva/tasks/${btTask.value.gid}`);
+  btTask.value = null;
+  if (btPollTimer) {
+    clearInterval(btPollTimer);
+    btPollTimer = null;
+  }
+}
+
 onUnmounted(() => {
   if (btPollTimer) {
     clearInterval(btPollTimer);
@@ -269,23 +291,40 @@ function onLogoLoad(event: Event) {
           <RIcon name="mdi-cloud-download-outline" />
           <span>尚未 BT 下載 ROM（僅雲端清單）</span>
         </div>
-        <RButton
-          variant="primary"
-          size="sm"
-          :disabled="btStarting || btTask?.status === 'downloading'"
-          @click="startMinervaBtDownload"
-        >
-          <RIcon name="mdi-download" />
-          {{
-            btTask?.status === "downloading"
-              ? `BT 下載中 (${btTask.progress_pct}%)`
-              : btStarting
-                ? "啟動 Aria2 中..."
-                : "從 Minerva BT 下載 ROM"
-          }}
-        </RButton>
+        <div class="r-det-header__minerva-btns">
+          <RButton
+            v-if="!btTask || btTask.status === 'error'"
+            variant="primary"
+            size="sm"
+            :disabled="btStarting"
+            @click="startMinervaBtDownload"
+          >
+            <RIcon name="mdi-download" />
+            {{ btStarting ? "啟動 Aria2 中..." : "從 Minerva BT 下載 ROM" }}
+          </RButton>
+          <template v-else-if="btTask.status === 'downloading'">
+            <RButton variant="tonal" size="sm" @click="pauseBtTask">
+              <RIcon name="mdi-pause" />
+              暫停 ({{ btTask.progress_pct }}%)
+            </RButton>
+            <RButton variant="text" size="sm" @click="cancelBtTask">
+              <RIcon name="mdi-close" />
+              取消
+            </RButton>
+          </template>
+          <template v-else-if="btTask.status === 'paused'">
+            <RButton variant="primary" size="sm" @click="resumeBtTask">
+              <RIcon name="mdi-play" />
+              繼續 ({{ btTask.progress_pct }}%)
+            </RButton>
+            <RButton variant="text" size="sm" @click="cancelBtTask">
+              <RIcon name="mdi-close" />
+              取消
+            </RButton>
+          </template>
+        </div>
       </div>
-      <div v-if="btTask && btTask.status === 'downloading'" class="r-det-header__minerva-prog">
+      <div v-if="btTask && (btTask.status === 'downloading' || btTask.status === 'paused')" class="r-det-header__minerva-prog">
         <div class="r-det-header__minerva-meta">
           {{ formatBytes(btTask.completed_length) }} / {{ formatBytes(btTask.total_length) }} ·
           {{ formatBytes(btTask.download_speed) }}/s ·
@@ -386,6 +425,12 @@ function onLogoLoad(event: Event) {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.r-det-header__minerva-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .r-det-header__minerva-info {

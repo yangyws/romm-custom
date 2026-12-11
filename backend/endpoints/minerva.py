@@ -206,6 +206,26 @@ async def get_tasks(request: Request):
     return await minerva_handler.sync_and_list_tasks()
 
 
+@protected_route(router.post, "/tasks/{gid}/pause", [Scope.ROMS_WRITE])
+async def pause_task(request: Request, gid: str):
+    try:
+        return await minerva_handler.pause_task(gid)
+    except Aria2Error as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+
+
+@protected_route(router.post, "/tasks/{gid}/resume", [Scope.ROMS_WRITE])
+async def resume_task(request: Request, gid: str):
+    try:
+        return await minerva_handler.resume_task(gid)
+    except Aria2Error as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+
+
 @protected_route(router.delete, "/tasks/{gid}", [Scope.ROMS_WRITE])
 async def cancel_task(request: Request, gid: str):
     if not await minerva_handler.cancel_task(gid):

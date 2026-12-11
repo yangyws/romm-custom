@@ -151,6 +151,12 @@ class Aria2Client:
             params.append(keys)
         return await self.call("aria2.tellStopped", params)
 
+    async def force_pause(self, gid: str) -> str:
+        return await self.call("aria2.forcePause", [gid])
+
+    async def unpause(self, gid: str) -> str:
+        return await self.call("aria2.unpause", [gid])
+
     async def force_remove(self, gid: str) -> str:
         return await self.call("aria2.forceRemove", [gid])
 
