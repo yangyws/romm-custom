@@ -1070,6 +1070,51 @@ def get_synced_paths(platform_id: int) -> list[str]:
     return [r["path"] for r in rows]
 
 
+def batch_rename_roms_zh(
+    names: dict[str, str],
+    platform_id: int | None = None,
+) -> dict[str, Any]:
+    """Batch-update Rom.name (display title) from a {fs_name/stem: zh_name} map."""
+    from sqlalchemy import select
+    from handler.database.base_handler import sync_session
+    from handler.database.roms_handler import FILTER_VALUES_BUMP_KEY
+    from models.rom import Rom
+
+    if not names:
+        return {"updated": 0, "skipped": 0}
+
+    normalized = {k.strip(): v.strip() for k, v in names.items() if k.strip() and v.strip()}
+    lower_map = {k.lower(): v for k, v in normalized.items()}
+    updated = 0
+    skipped = 0
+
+    with sync_session.begin() as session:
+        stmt = select(Rom)
+        if platform_id is not None:
+            stmt = stmt.where(Rom.platform_id == platform_id)
+        roms = session.scalars(stmt).all()
+        for rom in roms:
+            stem = Path(rom.fs_name).stem if rom.fs_name else ""
+            no_tags = (rom.fs_name_no_tags or "").strip()
+            new_name = (
+                normalized.get(rom.fs_name or "")
+                or normalized.get(stem)
+                or normalized.get(no_tags)
+                or lower_map.get((rom.fs_name or "").lower())
+                or lower_map.get(stem.lower())
+                or lower_map.get(no_tags.lower())
+            )
+            if new_name and rom.name != new_name:
+                rom.name = new_name
+                updated += 1
+            else:
+                skipped += 1
+        if updated > 0:
+            session.info[FILTER_VALUES_BUMP_KEY] = True
+
+    return {"updated": updated, "skipped": skipped}
+
+
 def clear_missing_library_roms(platform_id: int, path: str = "") -> int:
     """Delete un-downloaded (missing_from_fs=True) ROM stubs for a platform."""
     from sqlalchemy import delete

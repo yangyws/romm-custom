@@ -40,6 +40,11 @@ class SyncLibraryPayload(BaseModel):
     region: str = Field(default="")
 
 
+class BatchRenameZhPayload(BaseModel):
+    names: dict[str, str] = Field(default_factory=dict)
+    platform_id: int | None = Field(default=None, ge=1)
+
+
 @protected_route(router.get, "/catalog", [Scope.ROMS_WRITE])
 async def get_minerva_catalog(
     request: Request,
@@ -290,6 +295,14 @@ async def get_cover_prefetch_status(request: Request, platform_id: int):
 @protected_route(router.post, "/covers/prefetch/{platform_id}", [Scope.PLATFORMS_WRITE])
 async def start_cover_prefetch(request: Request, platform_id: int):
     return minerva_handler.start_cover_prefetch(platform_id)
+
+
+@protected_route(router.post, "/library/rename-zh", [Scope.ROMS_WRITE])
+async def batch_rename_roms_zh(request: Request, payload: BatchRenameZhPayload):
+    return minerva_handler.batch_rename_roms_zh(
+        names=payload.names,
+        platform_id=payload.platform_id,
+    )
 
 
 @protected_route(router.post, "/download-rom/{rom_id}", [Scope.ROMS_WRITE])

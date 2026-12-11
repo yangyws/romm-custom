@@ -125,7 +125,7 @@ async function pollBtTask() {
       if (prevStatus === "downloading" || prevStatus === "paused") {
         snackbar.success(`已完成下載並入庫：${props.rom.fs_name}`);
       }
-      const { data: freshRom } = await romApi.getRom({ id: props.rom.id });
+      const { data: freshRom } = await romApi.getRom({ romId: props.rom.id });
       romsStore.cacheDetailedRom(freshRom);
       romsStore.update(freshRom);
       galleryRomsStore.update(freshRom);
