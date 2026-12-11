@@ -41,7 +41,7 @@ const snackbar = useSnackbar();
 const catalog = ref<MinervaCatalogItem[]>([]);
 const syncedPaths = ref<string[]>([]);
 const loadingCatalog = ref(false);
-const togglingPath = ref<string | null>(null);
+const togglingPaths = ref<string[]>([]);
 const showNonGamePacks = ref(false);
 const tasks = ref<MinervaTask[]>([]);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -262,16 +262,23 @@ async function refreshCatalog() {
 }
 
 async function togglePack(item: MinervaCatalogItem) {
-  if (togglingPath.value) return;
-  togglingPath.value = item.path;
-  const active = syncedPaths.value.includes(item.path);
+  if (togglingPaths.value.includes(item.path)) return;
+  const wasActive = syncedPaths.value.includes(item.path);
+  togglingPaths.value = [...togglingPaths.value, item.path];
+
+  // Optimistic update so the chip immediately highlights/unhighlights without waiting.
+  if (wasActive) {
+    syncedPaths.value = syncedPaths.value.filter((p) => p !== item.path);
+  } else {
+    syncedPaths.value = [...syncedPaths.value, item.path];
+  }
+
   try {
-    if (active) {
+    if (wasActive) {
       const { data } = await api.delete<{ deleted: number }>(
         `/minerva/library/${props.platform.id}/missing`,
         { params: { path: item.path } },
       );
-      syncedPaths.value = syncedPaths.value.filter((p) => p !== item.path);
       snackbar.success(
         `已從遊戲庫移除「${item.name}」${data.deleted > 0 ? `（清理 ${data.deleted} 筆未下載雲端項目）` : ""}`,
       );
@@ -285,19 +292,24 @@ async function togglePack(item: MinervaCatalogItem) {
           region: "",
         },
       );
-      if (!syncedPaths.value.includes(item.path)) {
-        syncedPaths.value = [...syncedPaths.value, item.path];
-      }
       snackbar.success(
         `已將「${item.name}」納入遊戲庫（新增 ${data.added} 款雲端遊戲）`,
       );
     }
     emit("synced");
   } catch (err: unknown) {
+    // Rollback optimistic highlight on error.
+    if (wasActive) {
+      if (!syncedPaths.value.includes(item.path)) {
+        syncedPaths.value = [...syncedPaths.value, item.path];
+      }
+    } else {
+      syncedPaths.value = syncedPaths.value.filter((p) => p !== item.path);
+    }
     const e = err as { response?: { data?: { detail?: string } } };
     snackbar.error(e?.response?.data?.detail || "切換 Minerva 雲端清單失敗");
   } finally {
-    togglingPath.value = null;
+    togglingPaths.value = togglingPaths.value.filter((p) => p !== item.path);
   }
 }
 
@@ -392,7 +404,7 @@ onUnmounted(() => {
           type="button"
           class="r-minerva-bar__chip"
           :class="{ 'r-minerva-bar__chip--active': syncedPaths.includes(item.path) }"
-          :disabled="togglingPath === item.path"
+          :disabled="togglingPaths.includes(item.path)"
           @click="togglePack(item)"
         >
           <RIcon
@@ -414,7 +426,7 @@ onUnmounted(() => {
           </span>
           <span>[{{ item.group_name }}] {{ item.name }}</span>
           <span class="r-minerva-bar__size">
-            {{ togglingPath === item.path ? "處理中..." : item.size_text }}
+            {{ togglingPaths.includes(item.path) ? "背景同步中..." : item.size_text }}
           </span>
         </button>
 
