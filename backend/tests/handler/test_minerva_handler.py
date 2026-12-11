@@ -125,6 +125,8 @@ async def test_download_and_auto_import_to_library(tmp_path: Path, monkeypatch: 
     )
     rm_mock = AsyncMock(return_value="OK")
     monkeypatch.setattr(minerva_handler.aria2_client, "remove_download_result", rm_mock)
+    sync_mock = lambda *args, **kwargs: None
+    monkeypatch.setattr(minerva_handler, "_mark_or_scan_imported_rom", sync_mock)
 
     tasks_resp = await minerva_handler.sync_and_list_tasks()
     assert tasks_resp["aria2_connected"] is True
@@ -136,3 +138,112 @@ async def test_download_and_auto_import_to_library(tmp_path: Path, monkeypatch: 
     assert final_rom.read_bytes() == b"ROMDATA"
     assert not tmp_dir.exists()
     rm_mock.assert_awaited_once_with("gid-1234")
+
+
+@pytest.mark.asyncio
+async def test_online_magnet_two_stage_single_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    lib_dir = tmp_path / "library"
+    (lib_dir / "roms" / "GBA").mkdir(parents=True)
+    monkeypatch.setattr(minerva_handler, "RESOURCES_BASE_PATH", str(tmp_path / "resources"))
+    monkeypatch.setattr(minerva_handler, "LIBRARY_BASE_PATH", str(lib_dir))
+
+    with minerva_handler._get_conn() as conn:
+        conn.execute(
+            "INSERT INTO torrents (id, name, info_hash, file_count, total_size, torrent_path, source_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("online:test", "GBA", "online:test", 1, 2048, "", "online", 1),
+        )
+        conn.execute(
+            "INSERT INTO torrent_files (torrent_id, file_index, file_path, file_name, size) VALUES (?, ?, ?, ?, ?)",
+            ("online:test", 999, "./Metroid Fusion (USA).zip", "Metroid Fusion (USA).zip", 2048),
+        )
+        conn.commit()
+
+    class _FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "id": 999,
+                "name": "Metroid Fusion (USA).zip",
+                "fullPath": "./Metroid Fusion (USA).zip",
+                "magnet": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=GBA_Set&so=1",
+            }
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, *args, **kwargs):
+            return _FakeResp()
+
+    monkeypatch.setattr(minerva_handler.httpx2, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(minerva_handler.aria2_client, "ensure_running", AsyncMock())
+    add_uri_mock = AsyncMock(return_value="gid-meta-1")
+    add_torrent_mock = AsyncMock(return_value="gid-file-2")
+    rm_mock = AsyncMock(return_value="OK")
+    monkeypatch.setattr(minerva_handler.aria2_client, "add_uri", add_uri_mock)
+    monkeypatch.setattr(minerva_handler.aria2_client, "add_torrent", add_torrent_mock)
+    monkeypatch.setattr(minerva_handler.aria2_client, "remove_download_result", rm_mock)
+    monkeypatch.setattr(minerva_handler, "_mark_or_scan_imported_rom", lambda *args, **kwargs: None)
+
+    started = await minerva_handler.start_download(
+        torrent_id="online:test", file_index=999, platform_folder="GBA"
+    )
+    assert started["gid"] == "gid-meta-1"
+    uri_opts = add_uri_mock.call_args.kwargs["options"]
+    assert uri_opts["follow-torrent"] == "false"
+
+    # Stage 1 completes with .torrent saved in tmp_dir
+    tmp_dir = Path(uri_opts["dir"])
+    (tmp_dir / "meta.torrent").write_bytes(_make_multifile_torrent())
+
+    monkeypatch.setattr(minerva_handler.aria2_client, "tell_active", AsyncMock(return_value=[]))
+    monkeypatch.setattr(minerva_handler.aria2_client, "tell_waiting", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        minerva_handler.aria2_client,
+        "tell_stopped",
+        AsyncMock(return_value=[{"gid": "gid-meta-1", "status": "complete"}]),
+    )
+
+    resp1 = await minerva_handler.sync_and_list_tasks()
+    assert resp1["tasks"][0]["gid"] == "gid-file-2"
+    assert resp1["tasks"][0]["status"] == "downloading"
+    assert resp1["tasks"][0]["progress_pct"] == 0.0
+    tor_opts = add_torrent_mock.call_args.kwargs["options"]
+    assert tor_opts["select-file"] == "2"
+    assert tor_opts["follow-torrent"] == "false"
+    assert not (lib_dir / "roms" / "GBA" / "Metroid Fusion (USA).zip").exists()
+
+    # Stage 2 completes with actual file bytes
+    dl_file = tmp_dir / "GBA_Set" / "Metroid Fusion (USA).zip"
+    dl_file.parent.mkdir(parents=True, exist_ok=True)
+    dl_file.write_bytes(b"ACTUAL_ROM")
+    monkeypatch.setattr(
+        minerva_handler.aria2_client,
+        "tell_stopped",
+        AsyncMock(
+            return_value=[
+                {
+                    "gid": "gid-file-2",
+                    "status": "complete",
+                    "totalLength": "2048",
+                    "completedLength": "2048",
+                    "downloadSpeed": "0",
+                    "connections": "0",
+                    "numSeeders": "0",
+                }
+            ]
+        ),
+    )
+    resp2 = await minerva_handler.sync_and_list_tasks()
+    assert resp2["tasks"][0]["status"] == "completed"
+    final_rom = lib_dir / "roms" / "GBA" / "Metroid Fusion (USA).zip"
+    assert final_rom.exists()
+    assert final_rom.read_bytes() == b"ACTUAL_ROM"

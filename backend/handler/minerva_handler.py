@@ -128,14 +128,21 @@ def _get_conn() -> sqlite3.Connection:
             total_length INTEGER NOT NULL DEFAULT 0,
             error TEXT NOT NULL DEFAULT '',
             rom_id INTEGER DEFAULT NULL,
+            stage TEXT NOT NULL DEFAULT 'downloading',
+            full_path TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL
         )
         """
     )
-    try:
-        conn.execute("ALTER TABLE download_tasks ADD COLUMN rom_id INTEGER DEFAULT NULL")
-    except sqlite3.OperationalError:
-        pass
+    for alter_sql in (
+        "ALTER TABLE download_tasks ADD COLUMN rom_id INTEGER DEFAULT NULL",
+        "ALTER TABLE download_tasks ADD COLUMN stage TEXT NOT NULL DEFAULT 'downloading'",
+        "ALTER TABLE download_tasks ADD COLUMN full_path TEXT NOT NULL DEFAULT ''",
+    ):
+        try:
+            conn.execute(alter_sql)
+        except sqlite3.OperationalError:
+            pass
     return conn
 
 
@@ -646,7 +653,7 @@ async def start_download(
         ).fetchone()
         frow = conn.execute(
             """
-            SELECT file_name, size FROM torrent_files
+            SELECT file_name, file_path, size FROM torrent_files
             WHERE torrent_id = ? AND file_index = ?
             """,
             (torrent_id, file_index),
@@ -661,6 +668,8 @@ async def start_download(
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
     source_type = trow["source_type"] or "torrent"
+    stage = "downloading"
+    full_path = (frow["file_path"] or frow["file_name"] or "").lstrip("./")
     if source_type == "online":
         async with httpx2.AsyncClient(follow_redirects=True, timeout=20.0) as client:
             resp = await client.get(
@@ -672,14 +681,17 @@ async def start_download(
         magnet = (rom_meta.get("magnet") or "").strip()
         if not magnet.startswith("magnet:?"):
             raise ValueError("Minerva Archive did not return a valid magnet link")
+        if rom_meta.get("fullPath"):
+            full_path = str(rom_meta["fullPath"]).lstrip("./")
 
+        # Stage 1: fetch ONLY the .torrent metadata so Aria2 never downloads the full pack.
+        stage = "metadata"
         gid = await aria2_client.add_uri(
             [magnet],
             options={
                 "dir": str(tmp_dir),
                 "seed-time": "0",
-                "allow-overwrite": "true",
-                "follow-torrent": "mem",
+                "follow-torrent": "false",
             },
         )
     else:
@@ -704,8 +716,8 @@ async def start_download(
         conn.execute(
             """
             INSERT OR REPLACE INTO download_tasks
-                (gid, torrent_id, file_index, file_name, platform_folder, tmp_dir, status, total_length, error, rom_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'downloading', ?, '', ?, ?)
+                (gid, torrent_id, file_index, file_name, platform_folder, tmp_dir, status, total_length, error, rom_id, stage, full_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'downloading', ?, '', ?, ?, ?, ?)
             """,
             (
                 gid,
@@ -716,6 +728,8 @@ async def start_download(
                 str(tmp_dir),
                 int(frow["size"]),
                 rom_id,
+                stage,
+                full_path,
                 now,
             ),
         )
@@ -897,8 +911,151 @@ def _find_downloaded_file(tmp_dir: Path, expected_name: str) -> Path | None:
     for path in tmp_dir.rglob("*"):
         if path.is_file() and path.name == expected_name:
             return path
-    files = [p for p in tmp_dir.rglob("*") if p.is_file() and not p.name.endswith(".aria2")]
+    files = [
+        p
+        for p in tmp_dir.rglob("*")
+        if p.is_file() and not p.name.endswith((".aria2", ".torrent"))
+    ]
     return files[0] if files else None
+
+
+def _match_torrent_file_index(
+    files: list[tuple[int, str, int]],
+    file_name: str,
+    full_path: str = "",
+) -> tuple[int, int] | None:
+    target_path = full_path.lstrip("./").strip().lower()
+    if target_path:
+        for idx, rel_path, size in files:
+            norm = rel_path.lstrip("./").strip().lower()
+            if norm == target_path or norm.endswith("/" + target_path):
+                return idx, size
+    for idx, rel_path, size in files:
+        if Path(rel_path).name == file_name:
+            return idx, size
+    lower_name = file_name.lower()
+    for idx, rel_path, size in files:
+        if Path(rel_path).name.lower() == lower_name:
+            return idx, size
+    return None
+
+
+async def _promote_metadata_task(row: sqlite3.Row) -> tuple[str, str, int, str]:
+    """Convert completed Stage-1 magnet metadata into a single-file Aria2 torrent task."""
+    gid = row["gid"]
+    tmp_dir = Path(row["tmp_dir"])
+    file_name = row["file_name"]
+    full_path = row["full_path"] if "full_path" in row.keys() else ""
+    total_len = int(row["total_length"] or 0)
+
+    torrent_files = sorted(tmp_dir.glob("*.torrent")) if tmp_dir.exists() else []
+    if not torrent_files:
+        return gid, "error", total_len, "Metadata .torrent file not found"
+
+    try:
+        torrent_bytes = torrent_files[0].read_bytes()
+        parsed = parse_torrent_bytes(torrent_bytes, filename_hint=file_name)
+        matched = _match_torrent_file_index(parsed["files"], file_name, full_path)
+        if not matched:
+            return gid, "error", total_len, f"File {file_name} not found in torrent metadata"
+        select_idx, matched_size = matched
+
+        try:
+            await aria2_client.remove_download_result(gid)
+        except Aria2Error:
+            pass
+
+        torrent_b64 = base64.b64encode(torrent_bytes).decode("ascii")
+        new_gid = await aria2_client.add_torrent(
+            torrent_b64,
+            options={
+                "dir": str(tmp_dir),
+                "select-file": str(select_idx),
+                "seed-time": "0",
+                "allow-overwrite": "true",
+                "follow-torrent": "false",
+            },
+        )
+        new_total = matched_size if matched_size > 0 else total_len
+        with _get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE download_tasks
+                SET gid = ?, stage = 'downloading', status = 'downloading', total_length = ?, error = ''
+                WHERE gid = ?
+                """,
+                (new_gid, new_total, gid),
+            )
+            conn.commit()
+        log.info(
+            f"Minerva: promoted metadata {gid} -> {new_gid} (select-file={select_idx}, file={file_name})"
+        )
+        return new_gid, "downloading", new_total, ""
+    except Exception as exc:
+        log.error(f"Minerva metadata promote error for {gid}: {exc}")
+        return gid, "error", total_len, str(exc)
+
+
+def _mark_or_scan_imported_rom(
+    rom_id: int | None,
+    platform_folder: str,
+    dest_path: Path,
+) -> None:
+    """Mark matching Rom present in DB, or trigger quick platform scan for new ROMs."""
+    file_size = dest_path.stat().st_size
+    try:
+        from handler.database import db_rom_handler
+
+        if rom_id:
+            db_rom_handler.update_rom(
+                int(rom_id),
+                {"missing_from_fs": False, "fs_size_bytes": file_size},
+            )
+            return
+
+        from sqlalchemy import select
+        from handler.database.base_handler import sync_session
+        from models import Platform, Rom
+
+        platform_id: int | None = None
+        matched_rom_id: int | None = None
+        with sync_session.begin() as session:
+            platform = session.scalars(
+                select(Platform).where(Platform.fs_slug == platform_folder)
+            ).first()
+            if platform:
+                platform_id = platform.id
+                rom = session.scalars(
+                    select(Rom).where(
+                        Rom.platform_id == platform.id,
+                        Rom.fs_name == dest_path.name,
+                    )
+                ).first()
+                if rom:
+                    matched_rom_id = rom.id
+
+        if matched_rom_id:
+            db_rom_handler.update_rom(
+                matched_rom_id,
+                {"missing_from_fs": False, "fs_size_bytes": file_size},
+            )
+            return
+
+        if platform_id:
+            from endpoints.sockets.scan import scan_platforms
+            from handler.scan.sources import ScanType, get_enabled_metadata_sources
+
+            sources = get_enabled_metadata_sources()
+            if sources:
+                asyncio.create_task(
+                    scan_platforms(
+                        platform_ids=[platform_id],
+                        metadata_sources=sources,
+                        scan_type=ScanType.QUICK,
+                    )
+                )
+    except Exception as exc:
+        log.warning(f"Minerva: could not sync imported rom {dest_path.name}: {exc}")
 
 
 async def _finalize_completed_task(row: sqlite3.Row) -> tuple[str, str]:
@@ -909,8 +1066,8 @@ async def _finalize_completed_task(row: sqlite3.Row) -> tuple[str, str]:
 
     try:
         src = _find_downloaded_file(tmp_dir, file_name)
-        if not src:
-            return "error", "Downloaded file not found in temp directory"
+        if not src or src.stat().st_size <= 0:
+            return "error", "Downloaded file missing or empty (0 bytes)"
         dest_dir = _safe_platform_dir(platform_folder)
         dest_path = dest_dir / src.name
         shutil.move(str(src), str(dest_path))
@@ -921,19 +1078,11 @@ async def _finalize_completed_task(row: sqlite3.Row) -> tuple[str, str]:
             pass
 
         rom_id = row["rom_id"] if "rom_id" in row.keys() else None
-        if rom_id:
-            try:
-                from handler.database import db_rom_handler
-
-                db_rom_handler.update_rom(
-                    int(rom_id),
-                    {
-                        "missing_from_fs": False,
-                        "fs_size_bytes": dest_path.stat().st_size,
-                    },
-                )
-            except Exception as exc:
-                log.warning(f"Minerva: could not mark rom {rom_id} present: {exc}")
+        _mark_or_scan_imported_rom(
+            int(rom_id) if rom_id else None,
+            platform_folder,
+            dest_path,
+        )
 
         log.info(f"Minerva: imported {dest_path}")
         return "completed", ""
@@ -972,25 +1121,41 @@ async def sync_and_list_tasks() -> dict[str, Any]:
         seeders = 0
 
         a = aria2_map.get(gid)
+        stage = row["stage"] if "stage" in row.keys() else "downloading"
         if a and db_status in {"downloading", "paused"}:
             a_status = a.get("status", "active")
-            total_len = int(a.get("totalLength") or total_len or 0)
-            completed_len = int(a.get("completedLength") or 0)
+            if stage != "metadata":
+                total_len = int(a.get("totalLength") or total_len or 0)
+                completed_len = int(a.get("completedLength") or 0)
+            else:
+                completed_len = 0
             speed = int(a.get("downloadSpeed") or 0)
             connections = int(a.get("connections") or 0)
             seeders = int(a.get("numSeeders") or 0)
 
             if a_status == "complete":
-                db_status, err_msg = await _finalize_completed_task(row)
-                with _get_conn() as conn:
-                    conn.execute(
-                        "UPDATE download_tasks SET status = ?, error = ?, total_length = ? WHERE gid = ?",
-                        (db_status, err_msg, total_len, gid),
-                    )
-                    conn.commit()
-                if db_status == "completed":
-                    completed_len = total_len
+                if stage == "metadata":
+                    gid, db_status, total_len, err_msg = await _promote_metadata_task(row)
+                    completed_len = 0
                     speed = 0
+                    if db_status == "error":
+                        with _get_conn() as conn:
+                            conn.execute(
+                                "UPDATE download_tasks SET status = 'error', error = ? WHERE gid = ?",
+                                (err_msg, gid),
+                            )
+                            conn.commit()
+                else:
+                    db_status, err_msg = await _finalize_completed_task(row)
+                    with _get_conn() as conn:
+                        conn.execute(
+                            "UPDATE download_tasks SET status = ?, error = ?, total_length = ? WHERE gid = ?",
+                            (db_status, err_msg, total_len, gid),
+                        )
+                        conn.commit()
+                    if db_status == "completed":
+                        completed_len = total_len
+                        speed = 0
             elif a_status == "paused":
                 db_status = "paused"
                 speed = 0
