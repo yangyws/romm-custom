@@ -51,6 +51,9 @@ const coverStatus = ref<{
   done: number;
   running: boolean;
 }>({ total: 0, ready: 0, miss: 0, done: 0, running: false });
+const coverRatePerSec = ref(0);
+let prevCoverDone: number | null = null;
+let prevCoverAt: number | null = null;
 const startingPrefetch = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -357,6 +360,20 @@ async function loadCoverStatus() {
       done: number;
       running: boolean;
     }>(`/minerva/covers/status/${props.platform.id}`);
+    const now = Date.now();
+    if (
+      prevCoverDone !== null &&
+      prevCoverAt !== null &&
+      data.done > prevCoverDone &&
+      now > prevCoverAt
+    ) {
+      const dt = (now - prevCoverAt) / 1000;
+      coverRatePerSec.value = Number(((data.done - prevCoverDone) / dt).toFixed(1));
+    } else if (!data.running) {
+      coverRatePerSec.value = 0;
+    }
+    prevCoverDone = data.done;
+    prevCoverAt = now;
     coverStatus.value = data;
   } catch {
     // ignore transient error
@@ -408,6 +425,9 @@ function formatEta(sec: number | null): string {
 watch(
   () => props.platform.id,
   () => {
+    prevCoverDone = null;
+    prevCoverAt = null;
+    coverRatePerSec.value = 0;
     void loadCatalogAndSynced();
     void loadPlatformTasks();
     void loadCoverStatus();
@@ -507,7 +527,18 @@ onUnmounted(() => {
         <span class="r-minerva-bar__covers-text">
           封面快取進度：<strong>{{ coverStatus.done }} / {{ coverStatus.total }}</strong>
           （有圖 {{ coverStatus.ready }} · 無圖 {{ coverStatus.miss }}）
-          <template v-if="coverStatus.running"> · 背景抓取中...</template>
+          <template v-if="coverStatus.running">
+            · 背景抓取中<template v-if="coverRatePerSec > 0">
+              · {{ coverRatePerSec }} 張/秒 · 剩餘
+              {{
+                formatEta(
+                  Math.ceil(
+                    (coverStatus.total - coverStatus.done) / coverRatePerSec,
+                  ),
+                )
+              }}</template
+            >...
+          </template>
         </span>
         <RButton
           v-if="!coverStatus.running && coverStatus.done < coverStatus.total"
