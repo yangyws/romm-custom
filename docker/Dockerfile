@@ -322,6 +322,7 @@ FROM nginx:${NGINX_VERSION}-alpine${ALPINE_VERSION}@sha256:${NGINX_SHA256} AS pr
 # Alpine backports security fixes to its repo faster than the base image is
 # rebuilt, so the digest pin alone leaves known-vulnerable packages in the image.
 RUN apk upgrade --no-cache && apk add --no-cache \
+    aria2 \
     bash \
     libarchive-tools \
     libmagic \

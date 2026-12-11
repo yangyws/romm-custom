@@ -42,6 +42,7 @@ export const routeComponents: Partial<Record<RouteName, RouteViewLoader>> = {
   // Wave 6: Library Tools (Scan / Upload) + Pair
   [ROUTES.SCAN]: () => import("@/views/Scan.vue"),
   [ROUTES.UPLOAD]: () => import("@/views/Upload.vue"),
+  [ROUTES.MINERVA]: () => import("@/views/Minerva.vue"),
   [ROUTES.PAIR]: () => import("@/views/PairShell.vue"),
   // Wave 7: Settings suite
   [ROUTES.USER_PROFILE]: () => import("@/views/Settings/UserProfile.vue"),

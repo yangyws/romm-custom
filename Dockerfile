@@ -181,6 +181,7 @@ FROM python:${PYTHON_VERSION}-alpine${ALPINE_VERSION}@${PYTHON_ALPINE_DIGEST}
 # Runtime packages match production-stage in docker/Dockerfile; the rest build
 # Python dependencies from source (memray has no arm64 musl wheel).
 RUN apk upgrade --no-cache && apk add --no-cache \
+    aria2 \
     bash \
     libarchive-tools \
     libmagic \

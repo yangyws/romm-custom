@@ -230,6 +230,15 @@ const routes = [
             component: routeComponent(ROUTES.UPLOAD),
           },
           {
+            path: "minerva",
+            name: ROUTES.MINERVA,
+            meta: {
+              title: "Minerva BT 下載",
+              fill: "desktop",
+            },
+            component: routeComponent(ROUTES.MINERVA),
+          },
+          {
             path: "activity",
             name: ROUTES.ACTIVITY,
             meta: {

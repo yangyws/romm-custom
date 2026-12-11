@@ -99,6 +99,12 @@ const groups = computed<Group[]>(() => {
           visible: scopes.value.includes("roms.write"),
         },
         {
+          icon: "mdi-download-network-outline",
+          label: "Minerva BT 下載",
+          to: { name: ROUTES.MINERVA },
+          visible: scopes.value.includes("roms.write"),
+        },
+        {
           icon: "mdi-table-cog",
           label: t("common.library-management"),
           to: { name: ROUTES.LIBRARY_MANAGEMENT },

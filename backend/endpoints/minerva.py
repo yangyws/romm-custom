@@ -1,0 +1,124 @@
+"""Minerva Archive BT single-file search & Aria2 download endpoints."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import File, HTTPException, Query, Request, UploadFile, status
+from pydantic import Field
+
+from adapters.services.aria2 import Aria2Error
+from decorators.auth import protected_route
+from endpoints.responses.base import BaseModel
+from handler import minerva_handler
+from handler.auth.constants import Scope
+from utils.router import APIRouter
+
+router = APIRouter(prefix="/minerva", tags=["minerva"])
+
+
+class FetchTorrentPayload(BaseModel):
+    url: str = Field(..., min_length=1)
+
+
+class DownloadPayload(BaseModel):
+    torrent_id: str = Field(..., min_length=1)
+    file_index: int = Field(..., ge=1)
+    platform_folder: str = Field(..., min_length=1)
+
+
+@protected_route(router.get("/torrents"), [Scope.ROMS_WRITE])
+async def get_torrents(request: Request):
+    return {"torrents": minerva_handler.list_torrents()}
+
+
+@protected_route(router.post("/torrents/upload"), [Scope.ROMS_WRITE])
+async def upload_torrent(
+    request: Request,
+    file: Annotated[UploadFile, File(...)],
+):
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Empty .torrent file",
+        )
+    try:
+        info = minerva_handler.import_torrent_bytes(raw, filename_hint=file.filename or "")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid .torrent file: {exc}",
+        ) from exc
+    return info
+
+
+@protected_route(router.post("/torrents/fetch"), [Scope.ROMS_WRITE])
+async def fetch_torrent(
+    request: Request,
+    payload: FetchTorrentPayload,
+):
+    try:
+        return await minerva_handler.fetch_torrent_url(payload.url.strip())
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to fetch .torrent: {exc}",
+        ) from exc
+
+
+@protected_route(router.delete("/torrents/{torrent_id}"), [Scope.ROMS_WRITE])
+async def delete_torrent(request: Request, torrent_id: str):
+    if not minerva_handler.delete_torrent(torrent_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Torrent not found")
+    return {"deleted": True}
+
+
+@protected_route(router.get("/search"), [Scope.ROMS_WRITE])
+async def search_minerva(
+    request: Request,
+    q: str = Query(default="", max_length=200),
+    torrent_id: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    return minerva_handler.search_files(
+        query=q, torrent_id=torrent_id, limit=limit, offset=offset
+    )
+
+
+@protected_route(router.get("/platforms"), [Scope.ROMS_WRITE])
+async def get_library_platforms(request: Request):
+    return {"platforms": minerva_handler.list_library_platforms()}
+
+
+@protected_route(router.post("/download"), [Scope.ROMS_WRITE])
+async def start_download(request: Request, payload: DownloadPayload):
+    try:
+        return await minerva_handler.start_download(
+            torrent_id=payload.torrent_id,
+            file_index=payload.file_index,
+            platform_folder=payload.platform_folder,
+        )
+    except Aria2Error as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@protected_route(router.get("/tasks"), [Scope.ROMS_WRITE])
+async def get_tasks(request: Request):
+    return await minerva_handler.sync_and_list_tasks()
+
+
+@protected_route(router.delete("/tasks/{gid}"), [Scope.ROMS_WRITE])
+async def cancel_task(request: Request, gid: str):
+    if not await minerva_handler.cancel_task(gid):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    return {"removed": True}

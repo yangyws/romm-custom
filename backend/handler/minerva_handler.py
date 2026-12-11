@@ -1,0 +1,581 @@
+"""Minerva Archive torrent indexing and on-demand Aria2 single-file download handler."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import shutil
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import httpx2
+
+from adapters.services.aria2 import Aria2Error, aria2_client
+from config import LIBRARY_BASE_PATH, RESOURCES_BASE_PATH
+from logger.logger import log
+
+ARIA2_STATUS_KEYS = [
+    "gid",
+    "status",
+    "totalLength",
+    "completedLength",
+    "downloadSpeed",
+    "connections",
+    "numSeeders",
+    "errorCode",
+    "errorMessage",
+]
+
+
+def _minerva_base() -> Path:
+    base = Path(RESOURCES_BASE_PATH) / "minerva"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _torrents_dir() -> Path:
+    d = _minerva_base() / "torrents"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _tmp_base_dir() -> Path:
+    custom = os.getenv("MINERVA_TMP_DIR", "").strip()
+    d = Path(custom) if custom else (_minerva_base() / "tmp")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _db_path() -> Path:
+    return _minerva_base() / "index.db"
+
+
+def _get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(_db_path(), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS torrents (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            info_hash TEXT NOT NULL,
+            file_count INTEGER NOT NULL,
+            total_size INTEGER NOT NULL,
+            torrent_path TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS torrent_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            torrent_id TEXT NOT NULL,
+            file_index INTEGER NOT NULL,
+            file_path TEXT NOT NULL,
+            file_name TEXT NOT NULL,
+            size INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tf_torrent ON torrent_files(torrent_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tf_name ON torrent_files(file_name)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS download_tasks (
+            gid TEXT PRIMARY KEY,
+            torrent_id TEXT NOT NULL,
+            file_index INTEGER NOT NULL,
+            file_name TEXT NOT NULL,
+            platform_folder TEXT NOT NULL,
+            tmp_dir TEXT NOT NULL,
+            status TEXT NOT NULL,
+            total_length INTEGER NOT NULL DEFAULT 0,
+            error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    return conn
+
+
+# ── Minimal bencode parser ───────────────────────────────────────────────────
+
+
+def _bdecode_at(data: bytes, idx: int) -> tuple[Any, int]:
+    ch = data[idx : idx + 1]
+    if ch == b"i":
+        end = data.index(b"e", idx + 1)
+        return int(data[idx + 1 : end]), end + 1
+    if ch == b"l":
+        items: list[Any] = []
+        idx += 1
+        while data[idx : idx + 1] != b"e":
+            val, idx = _bdecode_at(data, idx)
+            items.append(val)
+        return items, idx + 1
+    if ch == b"d":
+        out: dict[bytes, Any] = {}
+        idx += 1
+        while data[idx : idx + 1] != b"e":
+            key, idx = _bdecode_at(data, idx)
+            val, idx = _bdecode_at(data, idx)
+            out[key] = val
+        return out, idx + 1
+    if ch.isdigit():
+        colon = data.index(b":", idx)
+        length = int(data[idx:colon])
+        start = colon + 1
+        return data[start : start + length], start + length
+    raise ValueError(f"Invalid bencode token at byte {idx}: {ch!r}")
+
+
+def _extract_info_raw(data: bytes) -> bytes:
+    """Return raw bencoded bytes of the top-level 'info' dictionary for info_hash."""
+    if data[:1] != b"d":
+        raise ValueError("Torrent root must be a bencode dict")
+    idx = 1
+    while data[idx : idx + 1] != b"e":
+        key, idx = _bdecode_at(data, idx)
+        val_start = idx
+        _, idx = _bdecode_at(data, idx)
+        if key == b"info":
+            return data[val_start:idx]
+    raise ValueError("Missing 'info' dictionary in torrent")
+
+
+def parse_torrent_bytes(raw: bytes, filename_hint: str = "") -> dict[str, Any]:
+    """Parse a .torrent file into metadata and 1-based file entries."""
+    root, _ = _bdecode_at(raw, 0)
+    if not isinstance(root, dict) or b"info" not in root:
+        raise ValueError("Invalid .torrent file")
+
+    info_raw = _extract_info_raw(raw)
+    info_hash = hashlib.sha1(info_raw).hexdigest()
+    info = root[b"info"]
+
+    raw_name = info.get(b"name.utf-8") or info.get(b"name") or b""
+    name = raw_name.decode("utf-8", errors="replace") if raw_name else filename_hint
+    if not name:
+        name = info_hash
+
+    files: list[tuple[int, str, int]] = []
+    if b"files" in info:
+        for i, entry in enumerate(info[b"files"], start=1):
+            parts_raw = entry.get(b"path.utf-8") or entry.get(b"path") or []
+            parts = [p.decode("utf-8", errors="replace") for p in parts_raw]
+            rel_path = "/".join(parts)
+            size = int(entry.get(b"length", 0))
+            files.append((i, rel_path, size))
+    else:
+        size = int(info.get(b"length", 0))
+        files.append((1, name, size))
+
+    total_size = sum(f[2] for f in files)
+    return {
+        "id": info_hash,
+        "name": name,
+        "info_hash": info_hash,
+        "files": files,
+        "file_count": len(files),
+        "total_size": total_size,
+    }
+
+
+# ── Torrent index management ─────────────────────────────────────────────────
+
+
+def import_torrent_bytes(raw: bytes, filename_hint: str = "") -> dict[str, Any]:
+    """Save .torrent file and index its file list into SQLite."""
+    parsed = parse_torrent_bytes(raw, filename_hint=filename_hint)
+    torrent_id = parsed["id"]
+    torrent_path = _torrents_dir() / f"{torrent_id}.torrent"
+    torrent_path.write_bytes(raw)
+
+    now = int(time.time())
+    with _get_conn() as conn:
+        conn.execute("DELETE FROM torrent_files WHERE torrent_id = ?", (torrent_id,))
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO torrents
+                (id, name, info_hash, file_count, total_size, torrent_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                torrent_id,
+                parsed["name"],
+                parsed["info_hash"],
+                parsed["file_count"],
+                parsed["total_size"],
+                str(torrent_path),
+                now,
+            ),
+        )
+        conn.executemany(
+            """
+            INSERT INTO torrent_files (torrent_id, file_index, file_path, file_name, size)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    torrent_id,
+                    idx,
+                    rel_path,
+                    Path(rel_path).name,
+                    size,
+                )
+                for idx, rel_path, size in parsed["files"]
+            ],
+        )
+        conn.commit()
+
+    return {
+        "id": torrent_id,
+        "name": parsed["name"],
+        "info_hash": parsed["info_hash"],
+        "file_count": parsed["file_count"],
+        "total_size": parsed["total_size"],
+        "created_at": now,
+    }
+
+
+async def fetch_torrent_url(url: str) -> dict[str, Any]:
+    """Download a .torrent file from a URL and index it."""
+    async with httpx2.AsyncClient(follow_redirects=True, timeout=60.0) as client:
+        resp = await client.get(url)
+        resp.raise_for_status()
+        raw = resp.content
+    hint = Path(url.split("?")[0]).name
+    return import_torrent_bytes(raw, filename_hint=hint)
+
+
+def list_torrents() -> list[dict[str, Any]]:
+    with _get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, name, info_hash, file_count, total_size, created_at
+            FROM torrents
+            ORDER BY created_at DESC, name ASC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_torrent(torrent_id: str) -> bool:
+    with _get_conn() as conn:
+        row = conn.execute(
+            "SELECT torrent_path FROM torrents WHERE id = ?", (torrent_id,)
+        ).fetchone()
+        if not row:
+            return False
+        tpath = Path(row["torrent_path"])
+        if tpath.exists():
+            tpath.unlink(missing_ok=True)
+        conn.execute("DELETE FROM torrent_files WHERE torrent_id = ?", (torrent_id,))
+        conn.execute("DELETE FROM torrents WHERE id = ?", (torrent_id,))
+        conn.commit()
+    return True
+
+
+def search_files(
+    query: str,
+    torrent_id: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    tokens = [t.strip() for t in query.split() if t.strip()]
+    where_clauses: list[str] = []
+    params: list[Any] = []
+
+    if torrent_id:
+        where_clauses.append("f.torrent_id = ?")
+        params.append(torrent_id)
+    for tok in tokens:
+        where_clauses.append("f.file_path LIKE ?")
+        params.append(f"%{tok}%")
+
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+    with _get_conn() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM torrent_files f {where_sql}",
+            params,
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"""
+            SELECT f.torrent_id, t.name AS torrent_name, f.file_index,
+                   f.file_path, f.file_name, f.size
+            FROM torrent_files f
+            JOIN torrents t ON t.id = f.torrent_id
+            {where_sql}
+            ORDER BY f.file_name ASC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, limit, offset],
+        ).fetchall()
+
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+# ── Library platform folders & Aria2 download lifecycle ──────────────────────
+
+
+def _roms_root() -> Path:
+    base = Path(LIBRARY_BASE_PATH)
+    roms_sub = base / "roms"
+    return roms_sub if roms_sub.is_dir() else base
+
+
+def list_library_platforms() -> list[str]:
+    root = _roms_root()
+    if not root.is_dir():
+        return []
+    return sorted(
+        entry.name
+        for entry in root.iterdir()
+        if entry.is_dir() and not entry.name.startswith(".") and entry.name != "@eaDir"
+    )
+
+
+def _safe_platform_dir(platform_folder: str) -> Path:
+    cleaned = platform_folder.strip().strip("/\\")
+    if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
+        raise ValueError("Invalid platform folder name")
+    target = (_roms_root() / cleaned).resolve()
+    root = _roms_root().resolve()
+    if target.parent != root:
+        raise ValueError("Invalid platform folder path")
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+async def start_download(
+    torrent_id: str, file_index: int, platform_folder: str
+) -> dict[str, Any]:
+    _safe_platform_dir(platform_folder)
+
+    with _get_conn() as conn:
+        trow = conn.execute(
+            "SELECT torrent_path FROM torrents WHERE id = ?", (torrent_id,)
+        ).fetchone()
+        frow = conn.execute(
+            """
+            SELECT file_name, size FROM torrent_files
+            WHERE torrent_id = ? AND file_index = ?
+            """,
+            (torrent_id, file_index),
+        ).fetchone()
+
+    if not trow or not frow:
+        raise ValueError("Torrent or file index not found")
+
+    tpath = Path(trow["torrent_path"])
+    if not tpath.exists():
+        raise ValueError("Torrent file missing from disk")
+
+    await aria2_client.ensure_running()
+
+    torrent_b64 = base64.b64encode(tpath.read_bytes()).decode("ascii")
+    tmp_dir = _tmp_base_dir() / uuid4().hex[:12]
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    gid = await aria2_client.add_torrent(
+        torrent_b64,
+        options={
+            "dir": str(tmp_dir),
+            "select-file": str(file_index),
+            "seed-time": "0",
+            "allow-overwrite": "true",
+            "follow-torrent": "false",
+        },
+    )
+
+    now = int(time.time())
+    with _get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO download_tasks
+                (gid, torrent_id, file_index, file_name, platform_folder, tmp_dir, status, total_length, error, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'downloading', ?, '', ?)
+            """,
+            (
+                gid,
+                torrent_id,
+                file_index,
+                frow["file_name"],
+                platform_folder.strip(),
+                str(tmp_dir),
+                int(frow["size"]),
+                now,
+            ),
+        )
+        conn.commit()
+
+    return {
+        "gid": gid,
+        "file_name": frow["file_name"],
+        "platform_folder": platform_folder.strip(),
+        "status": "downloading",
+    }
+
+
+def _find_downloaded_file(tmp_dir: Path, expected_name: str) -> Path | None:
+    if not tmp_dir.exists():
+        return None
+    for path in tmp_dir.rglob("*"):
+        if path.is_file() and path.name == expected_name:
+            return path
+    files = [p for p in tmp_dir.rglob("*") if p.is_file() and not p.name.endswith(".aria2")]
+    return files[0] if files else None
+
+
+async def _finalize_completed_task(row: sqlite3.Row) -> tuple[str, str]:
+    tmp_dir = Path(row["tmp_dir"])
+    file_name = row["file_name"]
+    platform_folder = row["platform_folder"]
+    gid = row["gid"]
+
+    try:
+        src = _find_downloaded_file(tmp_dir, file_name)
+        if not src:
+            return "error", "Downloaded file not found in temp directory"
+        dest_dir = _safe_platform_dir(platform_folder)
+        dest_path = dest_dir / src.name
+        shutil.move(str(src), str(dest_path))
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        try:
+            await aria2_client.remove_download_result(gid)
+        except Aria2Error:
+            pass
+        log.info(f"Minerva: imported {dest_path}")
+        return "completed", ""
+    except Exception as exc:
+        log.error(f"Minerva finalize error for {gid}: {exc}")
+        return "error", str(exc)
+
+
+async def sync_and_list_tasks() -> dict[str, Any]:
+    aria2_ok = True
+    aria2_map: dict[str, dict[str, Any]] = {}
+    try:
+        active = await aria2_client.tell_active(ARIA2_STATUS_KEYS)
+        waiting = await aria2_client.tell_waiting(0, 100, ARIA2_STATUS_KEYS)
+        stopped = await aria2_client.tell_stopped(0, 100, ARIA2_STATUS_KEYS)
+        for item in [*active, *waiting, *stopped]:
+            aria2_map[item["gid"]] = item
+    except Aria2Error as exc:
+        aria2_ok = False
+        log.warning(f"Minerva Aria2 poll warning: {exc}")
+
+    with _get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM download_tasks ORDER BY created_at DESC LIMIT 50"
+        ).fetchall()
+
+    tasks_out: list[dict[str, Any]] = []
+    for row in rows:
+        gid = row["gid"]
+        db_status = row["status"]
+        err_msg = row["error"]
+        total_len = int(row["total_length"])
+        completed_len = total_len if db_status == "completed" else 0
+        speed = 0
+        connections = 0
+        seeders = 0
+
+        a = aria2_map.get(gid)
+        if a and db_status == "downloading":
+            a_status = a.get("status", "active")
+            total_len = int(a.get("totalLength") or total_len or 0)
+            completed_len = int(a.get("completedLength") or 0)
+            speed = int(a.get("downloadSpeed") or 0)
+            connections = int(a.get("connections") or 0)
+            seeders = int(a.get("numSeeders") or 0)
+
+            if a_status == "complete":
+                db_status, err_msg = await _finalize_completed_task(row)
+                with _get_conn() as conn:
+                    conn.execute(
+                        "UPDATE download_tasks SET status = ?, error = ?, total_length = ? WHERE gid = ?",
+                        (db_status, err_msg, total_len, gid),
+                    )
+                    conn.commit()
+                if db_status == "completed":
+                    completed_len = total_len
+                    speed = 0
+            elif a_status == "error":
+                db_status = "error"
+                err_msg = a.get("errorMessage") or f"Aria2 error {a.get('errorCode', '')}"
+                with _get_conn() as conn:
+                    conn.execute(
+                        "UPDATE download_tasks SET status = 'error', error = ? WHERE gid = ?",
+                        (err_msg, gid),
+                    )
+                    conn.commit()
+            elif a_status == "removed":
+                db_status = "removed"
+
+        pct = (
+            100.0
+            if db_status == "completed"
+            else (round((completed_len / total_len) * 100, 1) if total_len > 0 else 0.0)
+        )
+        eta = (
+            int((total_len - completed_len) / speed)
+            if (db_status == "downloading" and speed > 0 and total_len > completed_len)
+            else None
+        )
+
+        tasks_out.append(
+            {
+                "gid": gid,
+                "torrent_id": row["torrent_id"],
+                "file_index": row["file_index"],
+                "file_name": row["file_name"],
+                "platform_folder": row["platform_folder"],
+                "status": db_status,
+                "total_length": total_len,
+                "completed_length": completed_len,
+                "progress_pct": pct,
+                "download_speed": speed,
+                "connections": connections,
+                "num_seeders": seeders,
+                "eta_seconds": eta,
+                "error": err_msg,
+                "created_at": row["created_at"],
+            }
+        )
+
+    return {"aria2_connected": aria2_ok, "tasks": tasks_out}
+
+
+async def cancel_task(gid: str) -> bool:
+    with _get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM download_tasks WHERE gid = ?", (gid,)
+        ).fetchone()
+        if not row:
+            return False
+
+    try:
+        await aria2_client.force_remove(gid)
+    except Aria2Error:
+        pass
+    try:
+        await aria2_client.remove_download_result(gid)
+    except Aria2Error:
+        pass
+
+    shutil.rmtree(Path(row["tmp_dir"]), ignore_errors=True)
+    with _get_conn() as conn:
+        conn.execute("DELETE FROM download_tasks WHERE gid = ?", (gid,))
+        conn.commit()
+    return True
