@@ -112,19 +112,35 @@ const art = useCoverArt(() => props.rom, {
   webp: () => props.webp,
 });
 
-// Keyed on the cover URL, so new art for the same card gets a fresh try.
+// Keyed on the cover/fallback URL, so new art for the same card gets a fresh try.
 const failedCoverUrl = ref<string | null | undefined>(undefined);
+const failedFallbackUrl = ref<string | null | undefined>(undefined);
 const imgError = computed(
   () =>
     failedCoverUrl.value !== undefined &&
     failedCoverUrl.value === art.coverUrl.value,
 );
-const showingImage = computed(
+const fallbackError = computed(
   () =>
-    !!(art.coverUrl.value || art.fallbackUrl.value) &&
-    !(imgError.value && !art.fallbackUrl.value),
+    failedFallbackUrl.value !== undefined &&
+    failedFallbackUrl.value === art.fallbackUrl.value,
 );
-const showFallback = computed(() => imgError.value && !!art.fallbackUrl.value);
+const showFallback = computed(
+  () =>
+    (!art.coverUrl.value || imgError.value) &&
+    !!art.fallbackUrl.value &&
+    !fallbackError.value,
+);
+const showingImage = computed(
+  () => (!!art.coverUrl.value && !imgError.value) || showFallback.value,
+);
+function onCoverError() {
+  if (showFallback.value) {
+    failedFallbackUrl.value = art.fallbackUrl.value;
+  } else {
+    failedCoverUrl.value = art.coverUrl.value;
+  }
+}
 // Alt-art styles float on a transparent box, but only while a real
 // image renders; the placeholder keeps the grey backdrop so its title
 // stays legible.
@@ -234,8 +250,8 @@ onMounted(() => {
       coverLoaded.value = true;
       if (activeSrc.value) revealedCoverSrcs.add(activeSrc.value);
       measureNaturalRatio();
-    } else if (art.coverUrl.value) {
-      failedCoverUrl.value = art.coverUrl.value;
+    } else if (showingImage.value) {
+      onCoverError();
     }
   }
 });
@@ -281,7 +297,7 @@ defineExpose({
       loading="lazy"
       decoding="async"
       @load="onCoverLoad"
-      @error="failedCoverUrl = art.coverUrl.value"
+      @error="onCoverError"
     />
     <CoverPlaceholder
       v-else
