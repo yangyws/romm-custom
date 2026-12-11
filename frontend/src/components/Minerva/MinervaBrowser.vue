@@ -135,6 +135,23 @@ const filteredCatalog = computed(() => {
   );
 });
 
+const platformCatalogMatches = computed(() => {
+  const hint = props.platformHint || props.lockedPlatform || "";
+  const targetName = matchCatalogName(hint);
+  if (!targetName) return [];
+  const prefix = targetName.toLowerCase();
+  return catalogPlatforms.value.filter((c) => {
+    const low = c.name.toLowerCase();
+    return low === prefix || low.startsWith(`${prefix} (`);
+  });
+});
+
+function syncedTorrentForCatalog(c: MinervaCatalogItem): MinervaTorrent | undefined {
+  return torrents.value.find(
+    (t) => t.name.toLowerCase() === c.name.toLowerCase(),
+  );
+}
+
 function isDownloaded(fileName: string): boolean {
   return downloadedSet.value.has(fileName);
 }
@@ -664,6 +681,44 @@ onUnmounted(() => {
       <p v-else class="r-minerva__empty">
         {{ syncingPlatform ? "正在從 Minerva 載入遊戲清單，請稍候..." : "請選擇上方平台並點「載入此平台遊戲庫」，即可瀏覽封面牆。" }}
       </p>
+    </section>
+
+    <!-- 1b. 單一平台內頁：僅列出屬於該模擬器平台的所有清單（含分支包） -->
+    <section
+      v-else-if="platformCatalogMatches.length > 0"
+      class="r-minerva__card"
+    >
+      <div class="r-minerva__card-head">
+        <h2>1. {{ lockedPlatform }} 可用的 Minerva 清單（共 {{ platformCatalogMatches.length }} 組）</h2>
+      </div>
+      <div class="r-minerva__torrents">
+        <button
+          v-for="c in platformCatalogMatches"
+          :key="c.path"
+          type="button"
+          class="r-minerva__torrent-pill"
+          :class="{
+            'is-selected':
+              syncedTorrentForCatalog(c)?.id === selectedTorrentId,
+          }"
+          :disabled="syncingPlatform"
+          @click="
+            syncedTorrentForCatalog(c)
+              ? selectTorrent(syncedTorrentForCatalog(c)!)
+              : handleSyncCatalog(c)
+          "
+        >
+          <span class="r-minerva__torrent-name">{{ c.name }}</span>
+          <span class="r-minerva__torrent-meta">
+            <template v-if="syncedTorrentForCatalog(c)">
+              {{ syncedTorrentForCatalog(c)!.file_count.toLocaleString() }} 款
+            </template>
+            <template v-else>
+              + 點此載入 ({{ c.size_text }})
+            </template>
+          </span>
+        </button>
+      </div>
     </section>
 
     <!-- 2. 瀏覽封面牆 / 搜尋與單檔下載 -->
