@@ -859,7 +859,7 @@ async def sync_catalog_to_library(
 
     return {
         "platform_id": platform.id,
-        "platform_name": platform.display_name or platform.name,
+        "platform_name": platform.custom_name or platform.name,
         "added": added,
         "skipped": skipped,
         "total_catalog": len(items),
