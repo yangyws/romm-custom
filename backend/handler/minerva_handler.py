@@ -1268,6 +1268,43 @@ async def _promote_metadata_task(row: sqlite3.Row) -> tuple[str, str, int, str]:
         return gid, "error", total_len, str(exc)
 
 
+def _ensure_rom_file_record(
+    target_rom_id: int,
+    platform_folder: str,
+    dest_path: Path,
+    file_size: int,
+) -> None:
+    from sqlalchemy import select
+    from handler.database.base_handler import sync_session
+    from models.rom import RomFile
+
+    rel_fs_path = _relative_fs_path(platform_folder)
+    mtime = dest_path.stat().st_mtime
+    with sync_session.begin() as session:
+        existing = session.scalars(
+            select(RomFile).where(
+                RomFile.rom_id == target_rom_id,
+                RomFile.file_name == dest_path.name,
+            )
+        ).first()
+        if existing:
+            existing.file_path = rel_fs_path
+            existing.file_size_bytes = file_size
+            existing.last_modified = mtime
+            existing.missing_from_fs = False
+        else:
+            session.add(
+                RomFile(
+                    rom_id=target_rom_id,
+                    file_name=dest_path.name,
+                    file_path=rel_fs_path,
+                    file_size_bytes=file_size,
+                    last_modified=mtime,
+                    missing_from_fs=False,
+                )
+            )
+
+
 def _mark_or_scan_imported_rom(
     rom_id: int | None,
     platform_folder: str,
@@ -1283,6 +1320,7 @@ def _mark_or_scan_imported_rom(
                 int(rom_id),
                 {"missing_from_fs": False, "fs_size_bytes": file_size},
             )
+            _ensure_rom_file_record(int(rom_id), platform_folder, dest_path, file_size)
             return
 
         from sqlalchemy import select
@@ -1310,6 +1348,9 @@ def _mark_or_scan_imported_rom(
             db_rom_handler.update_rom(
                 matched_rom_id,
                 {"missing_from_fs": False, "fs_size_bytes": file_size},
+            )
+            _ensure_rom_file_record(
+                matched_rom_id, platform_folder, dest_path, file_size
             )
             return
 
