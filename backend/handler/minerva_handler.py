@@ -752,7 +752,7 @@ async def sync_catalog_to_library(
     from sqlalchemy import select
 
     from handler.database import db_platform_handler, db_rom_handler
-    from handler.database.base_handler import FILTER_VALUES_BUMP_KEY
+    from handler.database.roms_handler import FILTER_VALUES_BUMP_KEY
     from models.rom import Rom
 
     platform = db_platform_handler.get_platform(platform_id)
