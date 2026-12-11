@@ -597,6 +597,21 @@ def list_library_platforms() -> list[str]:
     )
 
 
+def list_downloaded_files(platform_folder: str) -> list[str]:
+    cleaned = platform_folder.strip().strip("/\\")
+    if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
+        return []
+    target = (_roms_root() / cleaned).resolve()
+    root = _roms_root().resolve()
+    if target.parent != root or not target.is_dir():
+        return []
+    return sorted(
+        entry.name
+        for entry in target.iterdir()
+        if entry.is_file() and not entry.name.startswith(".")
+    )
+
+
 def _safe_platform_dir(platform_folder: str) -> Path:
     cleaned = platform_folder.strip().strip("/\\")
     if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:

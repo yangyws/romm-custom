@@ -166,6 +166,14 @@ async def get_library_platforms(request: Request):
     return {"platforms": minerva_handler.list_library_platforms()}
 
 
+@protected_route(router.get, "/downloaded", [Scope.ROMS_WRITE])
+async def get_downloaded_files(
+    request: Request,
+    platform_folder: str = Query(..., min_length=1, max_length=120),
+):
+    return {"files": minerva_handler.list_downloaded_files(platform_folder)}
+
+
 @protected_route(router.post, "/download", [Scope.ROMS_WRITE])
 async def start_download(request: Request, payload: DownloadPayload):
     try:
