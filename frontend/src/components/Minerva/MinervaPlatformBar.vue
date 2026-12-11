@@ -60,6 +60,7 @@ const PLATFORM_ALIASES: Record<string, string[]> = {
   "3ds": ["nintendo 3ds"],
   switch: ["nintendo switch"],
   wii: ["nintendo - wii", "wii"],
+  "wii u": ["wii u"],
   wiiu: ["wii u"],
   vb: ["virtual boy"],
   psx: ["playstation", "ps1"],
@@ -90,6 +91,7 @@ const PLATFORM_ALIASES: Record<string, string[]> = {
   arcade: ["arcade", "mame", "fbneo"],
   fbneo: ["fbneo", "finalburn"],
   mame: ["mame"],
+  igs: ["polygame master", "igs pgm"],
 };
 
 function tokenizeWords(val: string): string[] {
@@ -122,39 +124,47 @@ const matchingPacks = computed(() => {
     }
   }
 
-  return catalog.value.filter((item) => {
-    const hay = `${item.group_name} ${item.name}`.toLowerCase();
-    for (const term of aliasTerms) {
-      if (hay.includes(term)) {
-        if (
-          term === "game boy" &&
-          (hay.includes("advance") || hay.includes("color"))
-        ) {
-          continue;
+  return catalog.value
+    .filter((item) => {
+      const hay = `${item.group_name} ${item.name}`.toLowerCase();
+      if (hay.includes("source code -")) return false;
+      for (const term of aliasTerms) {
+        if (hay.includes(term)) {
+          if (
+            term === "game boy" &&
+            (hay.includes("advance") || hay.includes("color"))
+          ) {
+            continue;
+          }
+          if (
+            term === "playstation" &&
+            (hay.includes("playstation 2") ||
+              hay.includes("playstation 3") ||
+              hay.includes("portable") ||
+              hay.includes("vita"))
+          ) {
+            continue;
+          }
+          if (
+            term === "neo geo pocket" &&
+            hay.includes("neo geo pocket color")
+          ) {
+            continue;
+          }
+          return true;
         }
-        if (
-          term === "playstation" &&
-          (hay.includes("playstation 2") ||
-            hay.includes("playstation 3") ||
-            hay.includes("portable") ||
-            hay.includes("vita"))
-        ) {
-          continue;
-        }
-        if (
-          term === "neo geo pocket" &&
-          hay.includes("neo geo pocket color")
-        ) {
-          continue;
-        }
-        return true;
       }
-    }
-    if (aliasTerms.size === 0 && wordTokens.size > 0) {
-      return [...wordTokens].every((t) => hay.includes(t));
-    }
-    return false;
-  });
+      if (aliasTerms.size === 0 && wordTokens.size > 0) {
+        return [...wordTokens].every((t) => hay.includes(t));
+      }
+      return false;
+    })
+    .sort((a, b) => {
+      const aSub = /aftermarket|private|deprecated|lotcheck|dev\)/i.test(a.name) ? 1 : 0;
+      const bSub = /aftermarket|private|deprecated|lotcheck|dev\)/i.test(b.name) ? 1 : 0;
+      if (aSub !== bSub) return aSub - bSub;
+      return a.name.localeCompare(b.name);
+    });
 });
 
 const visibleTasks = computed(() => {
@@ -172,13 +182,13 @@ async function loadCatalogAndSynced() {
   loadingCatalog.value = true;
   try {
     const [catRes, syncRes] = await Promise.all([
-      api.get<{ items: MinervaCatalogItem[] }>("/minerva/catalog"),
+      api.get<{ platforms: MinervaCatalogItem[] }>("/minerva/catalog"),
       api.get<{ paths: string[] }>(
         `/minerva/library/${props.platform.id}/synced`,
       ),
     ]);
-    catalog.value = catRes.data.items;
-    syncedPaths.value = syncRes.data.paths;
+    catalog.value = catRes.data.platforms ?? [];
+    syncedPaths.value = syncRes.data.paths ?? [];
   } catch {
     // ignore if catalog unavailable
   } finally {
@@ -189,11 +199,12 @@ async function loadCatalogAndSynced() {
 async function refreshCatalog() {
   loadingCatalog.value = true;
   try {
-    const { data } = await api.post<{ items: MinervaCatalogItem[] }>(
-      "/minerva/catalog/refresh",
+    const { data } = await api.get<{ platforms: MinervaCatalogItem[] }>(
+      "/minerva/catalog",
+      { params: { refresh: true } },
     );
-    catalog.value = data.items;
-    snackbar.success(`已更新 Minerva 線上目錄（共 ${data.items.length} 個清單）`);
+    catalog.value = data.platforms ?? [];
+    snackbar.success(`已更新 Minerva 線上目錄（共 ${catalog.value.length} 個清單）`);
   } catch {
     snackbar.error("更新 Minerva 線上目錄失敗");
   } finally {
