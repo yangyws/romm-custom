@@ -719,7 +719,8 @@ async def start_download(
             options={
                 "dir": str(tmp_dir),
                 "seed-time": "0",
-                "follow-torrent": "false",
+                "bt-metadata-only": "true",
+                "bt-save-metadata": "true",
             },
         )
     else:

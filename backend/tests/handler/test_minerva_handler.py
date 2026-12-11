@@ -198,7 +198,8 @@ async def test_online_magnet_two_stage_single_file(tmp_path: Path, monkeypatch: 
     )
     assert started["gid"] == "gid-meta-1"
     uri_opts = add_uri_mock.call_args.kwargs["options"]
-    assert uri_opts["follow-torrent"] == "false"
+    assert uri_opts["bt-metadata-only"] == "true"
+    assert uri_opts["bt-save-metadata"] == "true"
 
     # Stage 1 completes with .torrent saved in tmp_dir
     tmp_dir = Path(uri_opts["dir"])
