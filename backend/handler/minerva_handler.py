@@ -5,11 +5,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import shutil
 import sqlite3
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx2
@@ -46,6 +48,12 @@ def _torrents_dir() -> Path:
 def _tmp_base_dir() -> Path:
     custom = os.getenv("MINERVA_TMP_DIR", "").strip()
     d = Path(custom) if custom else (_minerva_base() / "tmp")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _covers_dir() -> Path:
+    d = _minerva_base() / "covers"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -288,7 +296,8 @@ def delete_torrent(torrent_id: str) -> bool:
 def search_files(
     query: str,
     torrent_id: str | None = None,
-    limit: int = 50,
+    region: str | None = None,
+    limit: int = 48,
     offset: int = 0,
 ) -> dict[str, Any]:
     tokens = [t.strip() for t in query.split() if t.strip()]
@@ -301,6 +310,17 @@ def search_files(
     for tok in tokens:
         where_clauses.append("f.file_path LIKE ?")
         params.append(f"%{tok}%")
+
+    region_map: dict[str, list[str]] = {
+        "USA": ["(USA)", "(U)", "(USA,"],
+        "Japan": ["(Japan)", "(J)", "(Japan,"],
+        "Asia": ["(Taiwan)", "(China)", "(Hong Kong)", "(Asia)", "(Zh", "(Ch)"],
+        "Europe": ["(Europe)", "(E)", "(Europe,"],
+    }
+    if region and region in region_map:
+        sub = " OR ".join("f.file_name LIKE ?" for _ in region_map[region])
+        where_clauses.append(f"({sub})")
+        params.extend(f"%{pat}%" for pat in region_map[region])
 
     where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
@@ -323,6 +343,81 @@ def search_files(
         ).fetchall()
 
     return {"total": total, "items": [dict(r) for r in rows]}
+
+
+_LIBRETRO_RULES: list[tuple[tuple[str, ...], str]] = [
+    (("game boy advance", "gba"), "Nintendo - Game Boy Advance"),
+    (("game boy color", "gbc"), "Nintendo - Game Boy Color"),
+    (("game boy", "gb"), "Nintendo - Game Boy"),
+    (("super nintendo", "super famicom", "snes", "sfc"), "Nintendo - Super Nintendo Entertainment System"),
+    (("nintendo entertainment system", "famicom", "nes", "fc"), "Nintendo - Nintendo Entertainment System"),
+    (("nintendo 64", "n64"), "Nintendo - Nintendo 64"),
+    (("nintendo 3ds", "3ds"), "Nintendo - Nintendo 3DS"),
+    (("nintendo ds", "nds"), "Nintendo - Nintendo DS"),
+    (("gamecube", "ngc"), "Nintendo - GameCube"),
+    (("wii u", "wiiu"), "Nintendo - Wii U"),
+    (("wii",), "Nintendo - Wii"),
+    (("playstation portable", "psp"), "Sony - PlayStation Portable"),
+    (("playstation 2", "ps2"), "Sony - PlayStation 2"),
+    (("playstation", "ps1", "psx"), "Sony - PlayStation"),
+    (("mega drive", "genesis", "md"), "Sega - Mega Drive - Genesis"),
+    (("game gear", "gg"), "Sega - Game Gear"),
+    (("dreamcast", "dc"), "Sega - Dreamcast"),
+    (("saturn",), "Sega - Saturn"),
+    (("pc engine", "turbografx", "pce"), "NEC - PC Engine - TurboGrafx 16"),
+    (("finalburn", "fbneo", "mame"), "FBNeo - Arcade Games"),
+]
+
+
+def guess_libretro_system(hint: str) -> str:
+    low = f" {hint.lower()} "
+    for keywords, system in _LIBRETRO_RULES:
+        for kw in keywords:
+            if len(kw) <= 3:
+                if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", low):
+                    return system
+            elif kw in low:
+                return system
+    return ""
+
+
+def _libretro_sanitize_stem(file_name: str) -> str:
+    stem = Path(file_name).stem
+    return re.sub(r'[&*/:`<>?\\|"]', "_", stem)
+
+
+async def get_or_fetch_cover(system_name: str, file_name: str) -> Path | None:
+    """Return cached Libretro boxart/snap PNG path, fetching on cache miss."""
+    if not system_name or not file_name:
+        return None
+    stem = _libretro_sanitize_stem(file_name)
+    key = hashlib.sha1(f"{system_name}/{stem}".encode("utf-8")).hexdigest()
+    covers = _covers_dir()
+    img_path = covers / f"{key}.png"
+    miss_path = covers / f"{key}.miss"
+
+    if img_path.is_file():
+        return img_path
+    if miss_path.is_file() and (time.time() - miss_path.stat().st_mtime) < 86400:
+        return None
+
+    async with httpx2.AsyncClient(follow_redirects=True, timeout=10.0) as client:
+        for art_type in ("Named_Boxarts", "Named_Snaps"):
+            url = (
+                "https://thumbnails.libretro.com/"
+                f"{quote(system_name, safe='')}/{art_type}/{quote(stem + '.png', safe='')}"
+            )
+            try:
+                resp = await client.get(url)
+                if resp.status_code == 200 and resp.content.startswith(b"\x89PNG"):
+                    img_path.write_bytes(resp.content)
+                    miss_path.unlink(missing_ok=True)
+                    return img_path
+            except Exception:
+                continue
+
+    miss_path.touch()
+    return None
 
 
 # ── Library platform folders & Aria2 download lifecycle ──────────────────────

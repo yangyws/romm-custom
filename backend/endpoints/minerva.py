@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import File, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import Field
 
 from adapters.services.aria2 import Aria2Error
@@ -79,11 +80,43 @@ async def search_minerva(
     request: Request,
     q: str = Query(default="", max_length=200),
     torrent_id: str | None = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
+    region: str | None = Query(default=None),
+    limit: int = Query(default=48, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
     return minerva_handler.search_files(
-        query=q, torrent_id=torrent_id, limit=limit, offset=offset
+        query=q, torrent_id=torrent_id, region=region, limit=limit, offset=offset
+    )
+
+
+@protected_route(router.get, "/cover", [Scope.ROMS_WRITE])
+async def get_minerva_cover(
+    request: Request,
+    name: str = Query(..., min_length=1, max_length=500),
+    torrent_name: str = Query(default="", max_length=300),
+    platform_folder: str = Query(default="", max_length=100),
+    system: str = Query(default="", max_length=120),
+):
+    resolved_system = (
+        system.strip()
+        or minerva_handler.guess_libretro_system(torrent_name)
+        or minerva_handler.guess_libretro_system(platform_folder)
+    )
+    if not resolved_system:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Unknown Libretro system",
+        )
+    img_path = await minerva_handler.get_or_fetch_cover(resolved_system, name)
+    if not img_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Cover not found",
+        )
+    return FileResponse(
+        img_path,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 

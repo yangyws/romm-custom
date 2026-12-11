@@ -41,6 +41,15 @@ interface MinervaTask {
   created_at: number;
 }
 
+const PAGE_SIZE = 48;
+const REGIONS = [
+  { key: "", label: "全部地區" },
+  { key: "USA", label: "美版 (USA)" },
+  { key: "Japan", label: "日版 (Japan)" },
+  { key: "Asia", label: "台/港/中" },
+  { key: "Europe", label: "歐版 (Europe)" },
+] as const;
+
 const snackbar = useSnackbar();
 
 const torrents = ref<MinervaTorrent[]>([]);
@@ -54,9 +63,13 @@ const importing = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 
 const searchQuery = ref<string>("");
+const selectedRegion = ref<string>("");
+const viewMode = ref<"grid" | "list">("grid");
+const currentPage = ref(1);
 const searching = ref(false);
 const searchTotal = ref(0);
 const searchResults = ref<MinervaFile[]>([]);
+const brokenCovers = ref<Record<string, boolean>>({});
 
 const tasks = ref<MinervaTask[]>([]);
 const aria2Connected = ref(true);
@@ -66,9 +79,62 @@ const activePlatform = computed(() => {
   return customPlatform.value.trim() || selectedPlatform.value.trim();
 });
 
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(searchTotal.value / PAGE_SIZE)),
+);
+
 const hasActiveTasks = computed(() =>
   tasks.value.some((t) => t.status === "downloading"),
 );
+
+function coverUrl(item: MinervaFile): string {
+  const params = new URLSearchParams({
+    name: item.file_name,
+    torrent_name: item.torrent_name,
+    platform_folder: activePlatform.value,
+  });
+  return `/api/minerva/cover?${params.toString()}`;
+}
+
+function coverKey(item: MinervaFile): string {
+  return `${item.torrent_id}-${item.file_index}`;
+}
+
+function markCoverBroken(item: MinervaFile) {
+  brokenCovers.value = { ...brokenCovers.value, [coverKey(item)]: true };
+}
+
+function guessPlatformFromTorrent(name: string) {
+  const low = name.toLowerCase();
+  const hints: Array<[string[], string[]]> = [
+    [["game boy advance", "gba"], ["GBA"]],
+    [["game boy color", "gbc"], ["GBC"]],
+    [["game boy"], ["GB"]],
+    [["super nintendo", "super famicom", "snes"], ["SFC", "SNES"]],
+    [["nintendo entertainment system", "famicom"], ["FC", "NES"]],
+    [["nintendo 64", "n64"], ["N64"]],
+    [["nintendo 3ds", "3ds"], ["3DS"]],
+    [["nintendo ds", "nds"], ["NDS"]],
+    [["playstation portable", "psp"], ["PSP"]],
+    [["playstation 2", "ps2"], ["PS2"]],
+    [["playstation", "psx", "ps1"], ["PS1"]],
+    [["mega drive", "genesis"], ["MD"]],
+    [["game gear"], ["GG"]],
+    [["wii u"], ["WII U", "WIIU"]],
+  ];
+  for (const [kws, candidates] of hints) {
+    if (kws.some((k) => low.includes(k))) {
+      const matched = platforms.value.find((p) =>
+        candidates.some((c) => p.toUpperCase() === c),
+      );
+      if (matched) {
+        selectedPlatform.value = matched;
+        customPlatform.value = "";
+        return;
+      }
+    }
+  }
+}
 
 function formatEta(seconds: number | null): string {
   if (seconds === null || seconds <= 0) return "--";
@@ -146,7 +212,8 @@ async function handleTorrentFileChange(ev: Event) {
     );
     await loadTorrents();
     selectedTorrentId.value = data.id;
-    await runSearch();
+    guessPlatformFromTorrent(data.name);
+    await runSearch(1);
   } catch (err: unknown) {
     const e = err as { response?: { data?: { detail?: string } } };
     snackbar.error(e?.response?.data?.detail || "匯入 .torrent 失敗");
@@ -170,7 +237,8 @@ async function handleFetchUrl() {
     torrentUrl.value = "";
     await loadTorrents();
     selectedTorrentId.value = data.id;
-    await runSearch();
+    guessPlatformFromTorrent(data.name);
+    await runSearch(1);
   } catch (err: unknown) {
     const e = err as { response?: { data?: { detail?: string } } };
     snackbar.error(e?.response?.data?.detail || "抓取 .torrent URL 失敗");
@@ -184,15 +252,17 @@ async function handleDeleteTorrent(id: string) {
     await api.delete(`/minerva/torrents/${id}`);
     if (selectedTorrentId.value === id) selectedTorrentId.value = "";
     await loadTorrents();
-    await runSearch();
+    await runSearch(1);
     snackbar.success("已移除種子索引");
   } catch {
     snackbar.error("刪除種子索引失敗");
   }
 }
 
-async function runSearch() {
+async function runSearch(page = 1) {
+  currentPage.value = page;
   searching.value = true;
+  brokenCovers.value = {};
   try {
     const { data } = await api.get<{ total: number; items: MinervaFile[] }>(
       "/minerva/search",
@@ -200,7 +270,9 @@ async function runSearch() {
         params: {
           q: searchQuery.value,
           torrent_id: selectedTorrentId.value || undefined,
-          limit: 50,
+          region: selectedRegion.value || undefined,
+          limit: PAGE_SIZE,
+          offset: (page - 1) * PAGE_SIZE,
         },
       },
     );
@@ -211,6 +283,16 @@ async function runSearch() {
   } finally {
     searching.value = false;
   }
+}
+
+function selectTorrent(t: MinervaTorrent) {
+  if (selectedTorrentId.value === t.id) {
+    selectedTorrentId.value = "";
+  } else {
+    selectedTorrentId.value = t.id;
+    guessPlatformFromTorrent(t.name);
+  }
+  void runSearch(1);
 }
 
 async function handleDownload(item: MinervaFile) {
@@ -249,7 +331,7 @@ onMounted(async () => {
     startPolling();
   }
   if (torrents.value.length > 0) {
-    await runSearch();
+    await runSearch(1);
   }
 });
 
@@ -267,8 +349,7 @@ onUnmounted(() => {
       <div>
         <h1 class="r-minerva__title">Minerva BT 單檔按需下載</h1>
         <p class="r-minerva__subtitle">
-          匯入 Minerva Archive 的 .torrent 種子包後，可搜尋並透過內建 Aria2
-          僅下載單一款遊戲，完成後自動移入 RomM 遊戲庫並觸發掃描入庫（零做種不吵硬碟）。
+          匯入 .torrent 種子包後，不輸入關鍵字也能直接用封面牆逛全部遊戲，看到喜歡的再透過 Aria2 單檔下載進 RomM（封面會自動快取在 NAS）。
         </p>
       </div>
       <RChip
@@ -321,10 +402,7 @@ onUnmounted(() => {
           :key="t.id"
           class="r-minerva__torrent-pill"
           :class="{ 'is-selected': selectedTorrentId === t.id }"
-          @click="
-            selectedTorrentId = selectedTorrentId === t.id ? '' : t.id;
-            runSearch();
-          "
+          @click="selectTorrent(t)"
         >
           <span class="r-minerva__torrent-name">{{ t.name }}</span>
           <span class="r-minerva__torrent-meta">
@@ -345,12 +423,12 @@ onUnmounted(() => {
       </p>
     </section>
 
-    <!-- 2. 搜尋與單檔下載 -->
+    <!-- 2. 瀏覽封面牆 / 搜尋與單檔下載 -->
     <section class="r-minerva__card">
       <div class="r-minerva__card-head">
-        <h2>2. 搜尋遊戲並下載到 RomM</h2>
+        <h2>2. 瀏覽遊戲封面與下載</h2>
         <div class="r-minerva__platform-picker">
-          <label class="r-minerva__label">目標平台資料夾：</label>
+          <label class="r-minerva__label">目標資料夾：</label>
           <select v-model="selectedPlatform" class="r-minerva__select">
             <option v-for="p in platforms" :key="p" :value="p">
               {{ p }}
@@ -360,51 +438,174 @@ onUnmounted(() => {
             v-model="customPlatform"
             type="text"
             class="r-minerva__input r-minerva__input--sm"
-            placeholder="或自訂資料夾（如 PS2）"
+            placeholder="或自訂（如 PS2）"
           />
+          <div class="r-minerva__view-toggle">
+            <RButton
+              :variant="viewMode === 'grid' ? 'primary' : 'text'"
+              size="sm"
+              @click="viewMode = 'grid'"
+            >
+              <RIcon name="mdi-view-grid-outline" />
+              封面牆
+            </RButton>
+            <RButton
+              :variant="viewMode === 'list' ? 'primary' : 'text'"
+              size="sm"
+              @click="viewMode = 'list'"
+            >
+              <RIcon name="mdi-format-list-bulleted" />
+              清單
+            </RButton>
+          </div>
         </div>
       </div>
 
-      <form class="r-minerva__row" @submit.prevent="runSearch">
+      <form class="r-minerva__row" @submit.prevent="runSearch(1)">
         <input
           v-model="searchQuery"
           type="text"
           class="r-minerva__input"
-          placeholder="輸入遊戲關鍵字（支援多關鍵字，例如：zelda minish、mario kart usa）"
+          placeholder="留空可直接逛全部遊戲，或輸入關鍵字（如 zelda minish）"
         />
         <RButton type="submit" variant="primary" size="sm" :disabled="searching">
           <RIcon name="mdi-magnify" />
-          {{ searching ? "搜尋中..." : "搜尋" }}
+          {{ searching ? "載入中..." : "搜尋 / 瀏覽" }}
         </RButton>
       </form>
 
-      <div v-if="searchResults.length > 0" class="r-minerva__results">
-        <div class="r-minerva__results-meta">
-          顯示 {{ searchResults.length }} / 共 {{ searchTotal.toLocaleString() }} 筆符合結果
-        </div>
-        <div
-          v-for="item in searchResults"
-          :key="`${item.torrent_id}-${item.file_index}`"
-          class="r-minerva__result-row"
+      <div class="r-minerva__regions">
+        <button
+          v-for="r in REGIONS"
+          :key="r.key"
+          type="button"
+          class="r-minerva__region-pill"
+          :class="{ 'is-selected': selectedRegion === r.key }"
+          @click="
+            selectedRegion = r.key;
+            runSearch(1);
+          "
         >
-          <div class="r-minerva__result-info">
-            <div class="r-minerva__result-name">{{ item.file_name }}</div>
-            <div class="r-minerva__result-sub">
-              #{{ item.file_index }} · {{ formatBytes(item.size) }} · {{ item.torrent_name }}
-            </div>
+          {{ r.label }}
+        </button>
+      </div>
+
+      <div v-if="searchResults.length > 0" class="r-minerva__results">
+        <div class="r-minerva__results-bar">
+          <span class="r-minerva__results-meta">
+            第 {{ currentPage }} / {{ totalPages }} 頁 · 共 {{ searchTotal.toLocaleString() }} 款
+          </span>
+          <div class="r-minerva__pager">
+            <RButton
+              variant="text"
+              size="sm"
+              :disabled="currentPage <= 1 || searching"
+              @click="runSearch(currentPage - 1)"
+            >
+              上一頁
+            </RButton>
+            <RButton
+              variant="text"
+              size="sm"
+              :disabled="currentPage >= totalPages || searching"
+              @click="runSearch(currentPage + 1)"
+            >
+              下一頁
+            </RButton>
           </div>
-          <RButton
-            variant="tonal"
-            size="sm"
-            @click="handleDownload(item)"
+        </div>
+
+        <!-- 封面牆模式 -->
+        <div v-if="viewMode === 'grid'" class="r-minerva__grid">
+          <article
+            v-for="item in searchResults"
+            :key="coverKey(item)"
+            class="r-minerva__game-card"
           >
-            <RIcon name="mdi-download" />
-            BT 下載到 {{ activePlatform || "RomM" }}
-          </RButton>
+            <div class="r-minerva__cover-box">
+              <img
+                v-if="!brokenCovers[coverKey(item)]"
+                :src="coverUrl(item)"
+                :alt="item.file_name"
+                loading="lazy"
+                class="r-minerva__cover-img"
+                @error="markCoverBroken(item)"
+              />
+              <div v-else class="r-minerva__cover-fallback">
+                <RIcon name="mdi-gamepad-variant-outline" />
+                <span>無封面圖</span>
+              </div>
+            </div>
+            <div class="r-minerva__game-body">
+              <div class="r-minerva__game-title" :title="item.file_name">
+                {{ item.file_name }}
+              </div>
+              <div class="r-minerva__game-meta">
+                {{ formatBytes(item.size) }}
+              </div>
+              <RButton
+                variant="tonal"
+                size="sm"
+                class="r-minerva__game-dl"
+                @click="handleDownload(item)"
+              >
+                <RIcon name="mdi-download" />
+                下載到 {{ activePlatform || "RomM" }}
+              </RButton>
+            </div>
+          </article>
+        </div>
+
+        <!-- 清單模式 -->
+        <template v-else>
+          <div
+            v-for="item in searchResults"
+            :key="coverKey(item)"
+            class="r-minerva__result-row"
+          >
+            <div class="r-minerva__result-info">
+              <div class="r-minerva__result-name">{{ item.file_name }}</div>
+              <div class="r-minerva__result-sub">
+                #{{ item.file_index }} · {{ formatBytes(item.size) }} · {{ item.torrent_name }}
+              </div>
+            </div>
+            <RButton
+              variant="tonal"
+              size="sm"
+              @click="handleDownload(item)"
+            >
+              <RIcon name="mdi-download" />
+              BT 下載到 {{ activePlatform || "RomM" }}
+            </RButton>
+          </div>
+        </template>
+
+        <div class="r-minerva__results-bar">
+          <span class="r-minerva__results-meta">
+            第 {{ currentPage }} / {{ totalPages }} 頁
+          </span>
+          <div class="r-minerva__pager">
+            <RButton
+              variant="text"
+              size="sm"
+              :disabled="currentPage <= 1 || searching"
+              @click="runSearch(currentPage - 1)"
+            >
+              上一頁
+            </RButton>
+            <RButton
+              variant="text"
+              size="sm"
+              :disabled="currentPage >= totalPages || searching"
+              @click="runSearch(currentPage + 1)"
+            >
+              下一頁
+            </RButton>
+          </div>
         </div>
       </div>
       <p v-else-if="torrents.length > 0" class="r-minerva__empty">
-        輸入關鍵字搜尋種子包內的單一遊戲。
+        找不到符合條件的遊戲，可清除關鍵字或切換地區試試。
       </p>
     </section>
 
@@ -484,7 +685,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
-  max-width: 1100px;
+  max-width: 1200px;
   padding: 1rem 0;
 }
 
@@ -556,13 +757,13 @@ onUnmounted(() => {
 }
 
 .r-minerva__input--sm {
-  flex: 0 0 180px;
-  min-width: 140px;
+  flex: 0 0 150px;
+  min-width: 120px;
 }
 
 .r-minerva__select {
   flex: 0 0 auto;
-  min-width: 120px;
+  min-width: 110px;
 }
 
 .r-minerva__platform-picker {
@@ -572,32 +773,41 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
+.r-minerva__view-toggle {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
 .r-minerva__label {
   font-size: 0.85rem;
   opacity: 0.8;
 }
 
-.r-minerva__torrents {
+.r-minerva__torrents,
+.r-minerva__regions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
 }
 
-.r-minerva__torrent-pill {
+.r-minerva__torrent-pill,
+.r-minerva__region-pill {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.4rem 0.65rem;
+  padding: 0.38rem 0.7rem;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.04);
+  color: inherit;
   cursor: pointer;
   font-size: 0.82rem;
 }
 
-.r-minerva__torrent-pill.is-selected {
+.r-minerva__torrent-pill.is-selected,
+.r-minerva__region-pill.is-selected {
   border-color: var(--romm-accent, #7c5cff);
-  background: rgba(124, 92, 255, 0.18);
+  background: rgba(124, 92, 255, 0.22);
 }
 
 .r-minerva__torrent-name {
@@ -626,12 +836,92 @@ onUnmounted(() => {
 .r-minerva__results {
   display: flex;
   flex-direction: column;
+  gap: 0.75rem;
+}
+
+.r-minerva__results-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   gap: 0.5rem;
 }
 
 .r-minerva__results-meta {
+  font-size: 0.82rem;
+  opacity: 0.75;
+}
+
+.r-minerva__pager {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.r-minerva__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 0.9rem;
+}
+
+.r-minerva__game-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.r-minerva__cover-box {
+  aspect-ratio: 1 / 1;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.r-minerva__cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.r-minerva__cover-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  opacity: 0.45;
   font-size: 0.8rem;
-  opacity: 0.7;
+}
+
+.r-minerva__game-body {
+  padding: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  flex: 1;
+}
+
+.r-minerva__game-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.r-minerva__game-meta {
+  font-size: 0.75rem;
+  opacity: 0.68;
+  margin-top: auto;
+}
+
+.r-minerva__game-dl {
+  width: 100%;
 }
 
 .r-minerva__result-row {
