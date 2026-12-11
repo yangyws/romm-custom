@@ -42,6 +42,7 @@ const catalog = ref<MinervaCatalogItem[]>([]);
 const syncedPaths = ref<string[]>([]);
 const loadingCatalog = ref(false);
 const togglingPath = ref<string | null>(null);
+const showNonGamePacks = ref(false);
 const tasks = ref<MinervaTask[]>([]);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -103,7 +104,38 @@ function tokenizeWords(val: string): string[] {
     .filter((w) => w.length >= 2);
 }
 
-const matchingPacks = computed(() => {
+function isExcludedPack(item: MinervaCatalogItem): boolean {
+  const hay = `${item.group_name} ${item.name}`.toLowerCase();
+  if (
+    hay.includes("(encrypted)") ||
+    hay.includes("(cdn)") ||
+    hay.includes("development kit") ||
+    hay.includes("(dev)") ||
+    hay.includes("(lotcheck)") ||
+    hay.includes("(deprecated)") ||
+    hay.includes("source code -") ||
+    hay.includes("download play") ||
+    hay.includes("multiboot") ||
+    hay.includes("play-yan") ||
+    hay.includes("dsvision") ||
+    hay.includes("hard drives") ||
+    hay.includes("bios") ||
+    hay.includes("firmware")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function packBadgeText(item: MinervaCatalogItem): string {
+  const low = item.name.toLowerCase();
+  if (isExcludedPack(item)) return "加密/系統/非遊戲";
+  if (low.includes("(aftermarket)")) return "同人/自製";
+  if (low.includes("(private)")) return "非公開/稀有";
+  return "可玩 ROM";
+}
+
+const allMatchingPacks = computed(() => {
   const keys = [
     props.platform.fs_slug,
     props.platform.slug,
@@ -160,11 +192,28 @@ const matchingPacks = computed(() => {
       return false;
     })
     .sort((a, b) => {
-      const aSub = /aftermarket|private|deprecated|lotcheck|dev\)/i.test(a.name) ? 1 : 0;
-      const bSub = /aftermarket|private|deprecated|lotcheck|dev\)/i.test(b.name) ? 1 : 0;
+      const aEx = isExcludedPack(a) ? 2 : 0;
+      const bEx = isExcludedPack(b) ? 2 : 0;
+      if (aEx !== bEx) return aEx - bEx;
+      const aSub = /aftermarket|private/i.test(a.name) ? 1 : 0;
+      const bSub = /aftermarket|private/i.test(b.name) ? 1 : 0;
       if (aSub !== bSub) return aSub - bSub;
       return a.name.localeCompare(b.name);
     });
+});
+
+const hiddenNonGameCount = computed(
+  () =>
+    allMatchingPacks.value.filter(
+      (item) => isExcludedPack(item) && !syncedPaths.value.includes(item.path),
+    ).length,
+);
+
+const matchingPacks = computed(() => {
+  if (showNonGamePacks.value) return allMatchingPacks.value;
+  return allMatchingPacks.value.filter(
+    (item) => !isExcludedPack(item) || syncedPaths.value.includes(item.path),
+  );
 });
 
 const visibleTasks = computed(() => {
@@ -354,11 +403,33 @@ onUnmounted(() => {
             "
             :size="14"
           />
+          <span
+            class="r-minerva-bar__tag"
+            :class="{
+              'r-minerva-bar__tag--playable': !isExcludedPack(item),
+              'r-minerva-bar__tag--excluded': isExcludedPack(item),
+            }"
+          >
+            {{ packBadgeText(item) }}
+          </span>
           <span>[{{ item.group_name }}] {{ item.name }}</span>
           <span class="r-minerva-bar__size">
             {{ togglingPath === item.path ? "處理中..." : item.size_text }}
           </span>
         </button>
+
+        <RButton
+          v-if="hiddenNonGameCount > 0"
+          variant="text"
+          size="sm"
+          @click="showNonGamePacks = !showNonGamePacks"
+        >
+          {{
+            showNonGamePacks
+              ? "隱藏加密/系統清單"
+              : `顯示加密/系統清單 (${hiddenNonGameCount})`
+          }}
+        </RButton>
 
         <RButton
           v-if="matchingPacks.length === 0"
@@ -514,6 +585,28 @@ onUnmounted(() => {
 .r-minerva-bar__size {
   opacity: 0.72;
   font-size: 11px;
+}
+
+.r-minerva-bar__tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.r-minerva-bar__tag--playable {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+
+.r-minerva-bar__chip--active .r-minerva-bar__tag--playable {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.r-minerva-bar__tag--excluded {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
 }
 
 .r-minerva-bar__tasks {

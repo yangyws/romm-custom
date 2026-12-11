@@ -814,7 +814,7 @@ async def sync_catalog_to_library(
         batch: list[Rom] = []
         for item in items:
             fname = item["file_name"]
-            if fname in existing_names:
+            if fname.lower().startswith("[bios]") or fname in existing_names:
                 skipped += 1
                 continue
             existing_names.add(fname)
