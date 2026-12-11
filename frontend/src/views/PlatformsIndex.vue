@@ -85,7 +85,7 @@ type ContentFilter = (typeof CONTENT_VALUES)[number];
 const contentFilter = useRouteQueryParam("show", "with-games", CONTENT_VALUES);
 
 const visiblePlatforms = computed<Platform[]>(() =>
-  contentFilter.value === "all"
+  contentFilter.value === "all" || platformsStore.showEmptyPlatforms
     ? allPlatforms.value
     : allPlatforms.value.filter((p) => p.rom_count > 0),
 );
