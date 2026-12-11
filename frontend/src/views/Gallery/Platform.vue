@@ -26,7 +26,7 @@ import GalleryTabShell from "@/components/Gallery/GalleryTabShell.vue";
 import PlatformHead from "@/components/Gallery/PlatformHead.vue";
 import ScanPlatformDialog from "@/components/Gallery/ScanPlatformDialog.vue";
 import SettingsTab from "@/components/Gallery/SettingsTab.vue";
-import MinervaBrowser from "@/components/Minerva/MinervaBrowser.vue";
+import MinervaPlatformBar from "@/components/Minerva/MinervaPlatformBar.vue";
 import MemoryCardManager from "@/components/Player/MemoryCardManager.vue";
 import { useCan } from "@/composables/useCan";
 import { useConfirm } from "@/composables/useConfirm";
@@ -73,10 +73,9 @@ const canScan = useCan("library.scan");
 const canDownload = useCan("rom.download");
 
 // ── Tabs ─────────────────────────────────────────────────────────
-type TabId = "library" | "minerva" | "firmware" | "settings" | "memory-cards";
+type TabId = "library" | "firmware" | "settings" | "memory-cards";
 const TAB_IDS: readonly TabId[] = [
   "library",
-  "minerva",
   "firmware",
   "settings",
   "memory-cards",
@@ -94,7 +93,6 @@ const tab = useRouteQueryParam("tab", "library", TAB_IDS);
 
 const tabs = computed<RTabNavItem[]>(() => [
   { id: "library", label: t("common.library") },
-  { id: "minerva", label: "Minerva BT 雲端庫" },
   { id: "firmware", label: t("platform.firmware-bios") },
   ...(memoryCardEmulator.value
     ? [{ id: "memory-cards", label: t("play.memory-cards") }]
@@ -321,6 +319,25 @@ onMounted(() => {
   void loadForId(Number(route.params.platform));
 });
 
+async function onMinervaSynced() {
+  const plat = currentPlatform.value;
+  if (!plat) return;
+  galleryRoms.resetGallery();
+  galleryRoms.setCurrentPlatform(plat);
+  await galleryRoms.fetchInitialMetadata();
+  try {
+    const { data: fresh } = await platformApi.getPlatform(plat.id);
+    if (fresh) {
+      platformsStore.update(fresh);
+      if (galleryRoms.currentPlatform?.id === fresh.id) {
+        galleryRoms.setCurrentPlatform(fresh);
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
 onBeforeRouteUpdate((to, from) => {
   // Shell saves the previous route's scroll automatically via its own
   // beforeRouteUpdate guard (runs before this one); we just trigger
@@ -478,6 +495,11 @@ async function onDelete() {
         @random="onRandomGame"
         @download="onDownload"
       />
+      <MinervaPlatformBar
+        v-if="currentPlatform"
+        :platform="currentPlatform"
+        @synced="onMinervaSynced"
+      />
     </template>
   </GalleryShell>
 
@@ -507,12 +529,7 @@ async function onDelete() {
       />
     </template>
     <template v-if="currentPlatform">
-      <MinervaBrowser
-        v-if="tab === 'minerva'"
-        :locked-platform="currentPlatform.fs_slug"
-        :platform-hint="currentPlatform.name"
-      />
-      <FirmwareTab v-else-if="tab === 'firmware'" :platform="currentPlatform" />
+      <FirmwareTab v-if="tab === 'firmware'" :platform="currentPlatform" />
       <MemoryCardManager
         v-else-if="tab === 'memory-cards' && memoryCardEmulator"
         :emulator="memoryCardEmulator"

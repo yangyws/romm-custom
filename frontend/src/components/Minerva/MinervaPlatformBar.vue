@@ -1,0 +1,564 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { useSnackbar } from "@/composables/useSnackbar";
+import { RButton, RChip, RIcon } from "@/lib";
+import api from "@/services/api";
+import type { Platform } from "@/stores/platforms";
+import { formatBytes } from "@/utils";
+
+interface MinervaCatalogItem {
+  path: string;
+  group_name: string;
+  name: string;
+  size_text: string;
+}
+
+interface MinervaTask {
+  gid: string;
+  file_name: string;
+  platform_folder: string;
+  status: string;
+  total_length: number;
+  completed_length: number;
+  progress_pct: number;
+  download_speed: number;
+  connections: number;
+  num_seeders: number;
+  eta_seconds: number | null;
+  error: string;
+}
+
+const props = defineProps<{
+  platform: Platform;
+}>();
+
+const emit = defineEmits<{
+  synced: [];
+}>();
+
+const snackbar = useSnackbar();
+
+const catalog = ref<MinervaCatalogItem[]>([]);
+const syncedPaths = ref<string[]>([]);
+const loadingCatalog = ref(false);
+const togglingPath = ref<string | null>(null);
+const tasks = ref<MinervaTask[]>([]);
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+const PLATFORM_ALIASES: Record<string, string[]> = {
+  gba: ["game boy advance", "gba"],
+  gbc: ["game boy color", "gbc"],
+  gb: ["game boy"],
+  nes: ["nintendo entertainment system", "famicom"],
+  famicom: ["famicom", "nintendo entertainment system"],
+  snes: ["super nintendo", "super famicom", "snes"],
+  sfc: ["super famicom", "super nintendo"],
+  n64: ["nintendo 64"],
+  ngc: ["gamecube"],
+  gc: ["gamecube"],
+  nds: ["nintendo ds"],
+  "3ds": ["nintendo 3ds"],
+  switch: ["nintendo switch"],
+  wii: ["nintendo - wii", "wii"],
+  wiiu: ["wii u"],
+  vb: ["virtual boy"],
+  psx: ["playstation", "ps1"],
+  ps1: ["playstation"],
+  ps2: ["playstation 2"],
+  ps3: ["playstation 3"],
+  psp: ["playstation portable", "psp"],
+  psvita: ["playstation vita", "ps vita"],
+  genesis: ["mega drive", "genesis"],
+  md: ["mega drive", "genesis"],
+  megadrive: ["mega drive", "genesis"],
+  sms: ["master system"],
+  gg: ["game gear"],
+  saturn: ["saturn"],
+  dc: ["dreamcast"],
+  dreamcast: ["dreamcast"],
+  pce: ["pc engine", "turbografx"],
+  tg16: ["turbografx", "pc engine"],
+  neogeo: ["neo geo", "neogeo"],
+  ngp: ["neo geo pocket"],
+  ngpc: ["neo geo pocket color"],
+  ws: ["wonderswan"],
+  wsc: ["wonderswan color"],
+  atari2600: ["atari - 2600"],
+  atari7800: ["atari - 7800"],
+  lynx: ["lynx"],
+  jaguar: ["jaguar"],
+  arcade: ["arcade", "mame", "fbneo"],
+  fbneo: ["fbneo", "finalburn"],
+  mame: ["mame"],
+};
+
+function tokenizeWords(val: string): string[] {
+  return val
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+}
+
+const matchingPacks = computed(() => {
+  const keys = [
+    props.platform.fs_slug,
+    props.platform.slug,
+    props.platform.name,
+    props.platform.display_name,
+  ]
+    .map((k) => k?.toLowerCase().trim())
+    .filter((k): k is string => Boolean(k));
+
+  const aliasTerms = new Set<string>();
+  const wordTokens = new Set<string>();
+  for (const k of keys) {
+    const aliases = PLATFORM_ALIASES[k];
+    if (aliases) {
+      for (const a of aliases) aliasTerms.add(a);
+    } else {
+      for (const w of tokenizeWords(k)) wordTokens.add(w);
+    }
+  }
+
+  return catalog.value.filter((item) => {
+    const hay = `${item.group_name} ${item.name}`.toLowerCase();
+    for (const term of aliasTerms) {
+      if (hay.includes(term)) {
+        if (
+          term === "game boy" &&
+          (hay.includes("advance") || hay.includes("color"))
+        ) {
+          continue;
+        }
+        if (
+          term === "playstation" &&
+          (hay.includes("playstation 2") ||
+            hay.includes("playstation 3") ||
+            hay.includes("portable") ||
+            hay.includes("vita"))
+        ) {
+          continue;
+        }
+        if (
+          term === "neo geo pocket" &&
+          hay.includes("neo geo pocket color")
+        ) {
+          continue;
+        }
+        return true;
+      }
+    }
+    if (aliasTerms.size === 0 && wordTokens.size > 0) {
+      return [...wordTokens].every((t) => hay.includes(t));
+    }
+    return false;
+  });
+});
+
+const visibleTasks = computed(() => {
+  const slug = props.platform.fs_slug.toLowerCase();
+  return tasks.value.filter(
+    (t) =>
+      t.platform_folder.toLowerCase() === slug &&
+      (t.status === "downloading" ||
+        t.status === "paused" ||
+        t.status === "error"),
+  );
+});
+
+async function loadCatalogAndSynced() {
+  loadingCatalog.value = true;
+  try {
+    const [catRes, syncRes] = await Promise.all([
+      api.get<{ items: MinervaCatalogItem[] }>("/minerva/catalog"),
+      api.get<{ paths: string[] }>(
+        `/minerva/library/${props.platform.id}/synced`,
+      ),
+    ]);
+    catalog.value = catRes.data.items;
+    syncedPaths.value = syncRes.data.paths;
+  } catch {
+    // ignore if catalog unavailable
+  } finally {
+    loadingCatalog.value = false;
+  }
+}
+
+async function refreshCatalog() {
+  loadingCatalog.value = true;
+  try {
+    const { data } = await api.post<{ items: MinervaCatalogItem[] }>(
+      "/minerva/catalog/refresh",
+    );
+    catalog.value = data.items;
+    snackbar.success(`已更新 Minerva 線上目錄（共 ${data.items.length} 個清單）`);
+  } catch {
+    snackbar.error("更新 Minerva 線上目錄失敗");
+  } finally {
+    loadingCatalog.value = false;
+  }
+}
+
+async function togglePack(item: MinervaCatalogItem) {
+  if (togglingPath.value) return;
+  togglingPath.value = item.path;
+  const active = syncedPaths.value.includes(item.path);
+  try {
+    if (active) {
+      const { data } = await api.delete<{ deleted: number }>(
+        `/minerva/library/${props.platform.id}/missing`,
+        { params: { path: item.path } },
+      );
+      syncedPaths.value = syncedPaths.value.filter((p) => p !== item.path);
+      snackbar.success(
+        `已從遊戲庫移除「${item.name}」${data.deleted > 0 ? `（清理 ${data.deleted} 筆未下載雲端項目）` : ""}`,
+      );
+    } else {
+      const { data } = await api.post<{ added: number; skipped: number }>(
+        "/minerva/library/sync",
+        {
+          platform_id: props.platform.id,
+          path: item.path,
+          name: item.name,
+          region: "",
+        },
+      );
+      if (!syncedPaths.value.includes(item.path)) {
+        syncedPaths.value = [...syncedPaths.value, item.path];
+      }
+      snackbar.success(
+        `已將「${item.name}」納入遊戲庫（新增 ${data.added} 款雲端遊戲）`,
+      );
+    }
+    emit("synced");
+  } catch (err: unknown) {
+    const e = err as { response?: { data?: { detail?: string } } };
+    snackbar.error(e?.response?.data?.detail || "切換 Minerva 雲端清單失敗");
+  } finally {
+    togglingPath.value = null;
+  }
+}
+
+async function loadPlatformTasks() {
+  try {
+    const prevActive = new Set(
+      tasks.value
+        .filter((t) => t.status === "downloading" || t.status === "paused")
+        .map((t) => t.gid),
+    );
+    const { data } = await api.get<{ tasks: MinervaTask[] }>("/minerva/tasks", {
+      params: { platform_folder: props.platform.fs_slug },
+    });
+    tasks.value = data.tasks;
+
+    let anyCompleted = false;
+    for (const t of data.tasks) {
+      if (prevActive.has(t.gid) && t.status === "completed") {
+        anyCompleted = true;
+        snackbar.success(`已完成 BT 下載並入庫：${t.file_name}`);
+      }
+    }
+    if (anyCompleted) {
+      emit("synced");
+    }
+  } catch {
+    // ignore transient poll errors
+  }
+}
+
+async function pauseTask(gid: string) {
+  await api.post(`/minerva/tasks/${gid}/pause`);
+  await loadPlatformTasks();
+}
+
+async function resumeTask(gid: string) {
+  await api.post(`/minerva/tasks/${gid}/resume`);
+  await loadPlatformTasks();
+}
+
+async function cancelTask(gid: string) {
+  await api.delete(`/minerva/tasks/${gid}`);
+  await loadPlatformTasks();
+}
+
+function formatEta(sec: number | null): string {
+  if (sec === null || sec <= 0) return "--";
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m${s}s`;
+}
+
+watch(
+  () => props.platform.id,
+  () => {
+    void loadCatalogAndSynced();
+    void loadPlatformTasks();
+  },
+  { immediate: true },
+);
+
+onMounted(() => {
+  pollTimer = setInterval(() => {
+    void loadPlatformTasks();
+  }, 2500);
+});
+
+onUnmounted(() => {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+});
+</script>
+
+<template>
+  <div
+    v-if="matchingPacks.length > 0 || visibleTasks.length > 0 || !loadingCatalog"
+    class="r-minerva-bar"
+  >
+    <div class="r-minerva-bar__row">
+      <div class="r-minerva-bar__label">
+        <RIcon name="mdi-cloud-outline" :size="16" />
+        <span>Minerva 雲端清單</span>
+      </div>
+
+      <div class="r-minerva-bar__chips">
+        <button
+          v-for="item in matchingPacks"
+          :key="item.path"
+          type="button"
+          class="r-minerva-bar__chip"
+          :class="{ 'r-minerva-bar__chip--active': syncedPaths.includes(item.path) }"
+          :disabled="togglingPath === item.path"
+          @click="togglePack(item)"
+        >
+          <RIcon
+            :name="
+              syncedPaths.includes(item.path)
+                ? 'mdi-check-circle'
+                : 'mdi-plus-circle-outline'
+            "
+            :size="14"
+          />
+          <span>[{{ item.group_name }}] {{ item.name }}</span>
+          <span class="r-minerva-bar__size">{{ item.size_text }}</span>
+        </button>
+
+        <RButton
+          v-if="matchingPacks.length === 0"
+          variant="text"
+          size="sm"
+          :disabled="loadingCatalog"
+          @click="refreshCatalog"
+        >
+          <RIcon name="mdi-refresh" />
+          {{ loadingCatalog ? "載入目錄中..." : "更新 Minerva 線上目錄" }}
+        </RButton>
+      </div>
+    </div>
+
+    <div v-if="visibleTasks.length > 0" class="r-minerva-bar__tasks">
+      <div class="r-minerva-bar__tasks-head">
+        <span>Aria2 即時下載進度（{{ platform.fs_slug }}）</span>
+      </div>
+      <div
+        v-for="task in visibleTasks"
+        :key="task.gid"
+        class="r-minerva-bar__task"
+      >
+        <div class="r-minerva-bar__task-top">
+          <div class="r-minerva-bar__task-info">
+            <span class="r-minerva-bar__task-name">{{ task.file_name }}</span>
+            <span class="r-minerva-bar__task-meta">
+              {{ formatBytes(task.completed_length) }} /
+              {{ formatBytes(task.total_length) }}
+              <template v-if="task.status === 'downloading'">
+                · {{ formatBytes(task.download_speed) }}/s · Peers:
+                {{ task.connections }} (Seeds: {{ task.num_seeders }}) · 剩餘
+                {{ formatEta(task.eta_seconds) }}
+              </template>
+              <template v-else-if="task.error"> · {{ task.error }}</template>
+            </span>
+          </div>
+          <div class="r-minerva-bar__task-actions">
+            <RChip
+              :color="task.status === 'error' ? 'error' : 'primary'"
+              size="sm"
+            >
+              {{ task.status === "error" ? "失敗" : `${task.progress_pct}%` }}
+            </RChip>
+            <RButton
+              v-if="task.status === 'downloading'"
+              variant="text"
+              size="sm"
+              @click="pauseTask(task.gid)"
+            >
+              <RIcon name="mdi-pause" />
+            </RButton>
+            <RButton
+              v-else-if="task.status === 'paused'"
+              variant="text"
+              size="sm"
+              @click="resumeTask(task.gid)"
+            >
+              <RIcon name="mdi-play" />
+            </RButton>
+            <RButton variant="text" size="sm" @click="cancelTask(task.gid)">
+              <RIcon name="mdi-close" />
+            </RButton>
+          </div>
+        </div>
+        <div class="r-minerva-bar__track">
+          <div
+            class="r-minerva-bar__fill"
+            :style="{
+              width: `${Math.min(100, Math.max(0, task.progress_pct))}%`,
+            }"
+          />
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.r-minerva-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 4px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--r-color-surface) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--r-color-on-surface) 10%, transparent);
+}
+
+.r-minerva-bar__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.r-minerva-bar__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--r-color-on-surface-variant);
+  white-space: nowrap;
+}
+
+.r-minerva-bar__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.r-minerva-bar__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--r-color-on-surface) 18%, transparent);
+  background: color-mix(in srgb, var(--r-color-surface-variant) 55%, transparent);
+  color: var(--r-color-on-surface);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.r-minerva-bar__chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--r-color-on-surface) 40%, transparent);
+}
+
+.r-minerva-bar__chip--active {
+  background: #f8fafc;
+  color: #0f172a;
+  border-color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+
+.r-minerva-bar__chip:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.r-minerva-bar__size {
+  opacity: 0.72;
+  font-size: 11px;
+}
+
+.r-minerva-bar__tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--r-color-on-surface) 8%, transparent);
+}
+
+.r-minerva-bar__tasks-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--r-color-on-surface-variant);
+}
+
+.r-minerva-bar__task {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.r-minerva-bar__task-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.r-minerva-bar__task-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.r-minerva-bar__task-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--r-color-on-surface);
+}
+
+.r-minerva-bar__task-meta {
+  font-size: 11.5px;
+  color: var(--r-color-on-surface-variant);
+}
+
+.r-minerva-bar__task-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.r-minerva-bar__track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--r-color-on-surface) 12%, transparent);
+  overflow: hidden;
+}
+
+.r-minerva-bar__fill {
+  height: 100%;
+  background: var(--r-color-primary);
+  transition: width 0.25s ease;
+}
+</style>

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import MinervaBrowser from "@/components/Minerva/MinervaBrowser.vue";
 import { useSnackbar } from "@/composables/useSnackbar";
 import { RButton, RChip, RIcon } from "@/lib";
 import api from "@/services/api";
@@ -238,13 +237,6 @@ onUnmounted(() => {
         目前沒有任何 BT 下載任務。您可以到各平台遊戲庫點進尚未下載的遊戲，按「從 Minerva BT 下載 ROM」就會出現在這裡。
       </p>
     </section>
-
-    <details class="r-taskmgr__advanced">
-      <summary>進階：手動瀏覽 Minerva 線上清單或匯入外部 .torrent 檔</summary>
-      <div class="r-taskmgr__advanced-body">
-        <MinervaBrowser />
-      </div>
-    </details>
   </div>
 </template>
 

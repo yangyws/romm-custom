@@ -54,6 +54,7 @@ import { GAME_ACTIONS_KEY, useGameActions } from "@/composables/useGameActions";
 import { useViewTransition } from "@/composables/useViewTransition";
 import RCheckbox from "@/lib/forms/RCheckbox/RCheckbox.vue";
 import RButton from "@/lib/primitives/RButton/RButton.vue";
+import RIcon from "@/lib/primitives/RIcon/RIcon.vue";
 import RTooltip from "@/lib/structural/RTooltip/RTooltip.vue";
 import storeGallerySelection from "@/stores/gallerySelection";
 import type { SimpleRom } from "@/stores/roms";
@@ -441,6 +442,23 @@ function onCardKeydown(e: KeyboardEvent) {
       <template v-if="!static && !decorative">
         <div v-if="ratingLabel" class="r-gc__rating">★ {{ ratingLabel }}</div>
 
+        <div
+          class="r-gc__storage-badge"
+          :class="[
+            rom.missing_from_fs
+              ? 'r-gc__storage-badge--cloud'
+              : 'r-gc__storage-badge--local',
+            { 'r-gc__storage-badge--offset': showPlatformIcon },
+          ]"
+          :title="rom.missing_from_fs ? '僅雲端，尚未下載 ROM' : '本地已有 ROM'"
+          :aria-label="rom.missing_from_fs ? '僅雲端，尚未下載 ROM' : '本地已有 ROM'"
+        >
+          <RIcon
+            :name="rom.missing_from_fs ? 'mdi-cloud-outline' : 'mdi-harddisk'"
+            :size="13"
+          />
+        </div>
+
         <RButton
           v-if="showPlatformIcon"
           icon
@@ -676,6 +694,34 @@ function onCardKeydown(e: KeyboardEvent) {
   background: color-mix(in srgb, black 90%, transparent) !important;
   border-color: var(--r-color-overlay-border-strong) !important;
   transform: scale(1.08);
+}
+
+.r-gc__storage-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--r-color-overlay-scrim-strong);
+  border: 1px solid var(--r-color-overlay-border);
+  pointer-events: none;
+}
+
+.r-gc__storage-badge--offset {
+  right: 38px;
+}
+
+.r-gc__storage-badge--cloud {
+  color: #7dd3fc;
+}
+
+.r-gc__storage-badge--local {
+  color: #6ee7b7;
 }
 
 /* Platform badge */

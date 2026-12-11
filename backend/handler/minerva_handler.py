@@ -143,6 +143,15 @@ def _get_conn() -> sqlite3.Connection:
             conn.execute(alter_sql)
         except sqlite3.OperationalError:
             pass
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS synced_platform_paths (
+            platform_id INTEGER NOT NULL,
+            path TEXT NOT NULL,
+            PRIMARY KEY (platform_id, path)
+        )
+        """
+    )
     return conn
 
 
@@ -841,6 +850,13 @@ async def sync_catalog_to_library(
             session.flush()
         session.info[FILTER_VALUES_BUMP_KEY] = True
 
+    with _get_conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO synced_platform_paths (platform_id, path) VALUES (?, ?)",
+            (int(platform_id), path),
+        )
+        conn.commit()
+
     return {
         "platform_id": platform.id,
         "platform_name": platform.display_name or platform.name,
@@ -850,13 +866,43 @@ async def sync_catalog_to_library(
     }
 
 
-def clear_missing_library_roms(platform_id: int) -> int:
+def get_synced_paths(platform_id: int) -> list[str]:
+    with _get_conn() as conn:
+        rows = conn.execute(
+            "SELECT path FROM synced_platform_paths WHERE platform_id = ? ORDER BY path",
+            (int(platform_id),),
+        ).fetchall()
+    return [r["path"] for r in rows]
+
+
+def clear_missing_library_roms(platform_id: int, path: str = "") -> int:
     """Delete un-downloaded (missing_from_fs=True) ROM stubs for a platform."""
     from sqlalchemy import delete
 
     from handler.database.base_handler import sync_session
     from handler.database.roms_handler import FILTER_VALUES_BUMP_KEY
     from models.rom import Rom
+
+    with _get_conn() as conn:
+        if path:
+            conn.execute(
+                "DELETE FROM synced_platform_paths WHERE platform_id = ? AND path = ?",
+                (int(platform_id), path),
+            )
+            remaining = conn.execute(
+                "SELECT path FROM synced_platform_paths WHERE platform_id = ?",
+                (int(platform_id),),
+            ).fetchall()
+        else:
+            conn.execute(
+                "DELETE FROM synced_platform_paths WHERE platform_id = ?",
+                (int(platform_id),),
+            )
+            remaining = []
+        conn.commit()
+
+    if remaining:
+        return 0
 
     with sync_session.begin() as session:
         res = session.execute(
@@ -867,6 +913,32 @@ def clear_missing_library_roms(platform_id: int) -> int:
         )
         session.info[FILTER_VALUES_BUMP_KEY] = True
         return int(res.rowcount or 0)
+
+
+def check_rom_availability(rom_id: int) -> bool:
+    """Return True if Minerva's local index has a matching file for this ROM."""
+    from handler.database import db_rom_handler
+
+    rom = db_rom_handler.get_rom(rom_id)
+    if not rom:
+        return False
+    candidates = [c for c in (rom.fs_name, rom.fs_name_no_ext) if c]
+    if not candidates:
+        return False
+    with _get_conn() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM torrent_files WHERE file_name = ? LIMIT 1",
+            (rom.fs_name,),
+        ).fetchone()
+        if row:
+            return True
+        if rom.fs_name_no_ext:
+            row2 = conn.execute(
+                "SELECT 1 FROM torrent_files WHERE file_name LIKE ? LIMIT 1",
+                (f"{rom.fs_name_no_ext}.%",),
+            ).fetchone()
+            return bool(row2)
+    return False
 
 
 async def start_download_for_rom(rom_id: int) -> dict[str, Any]:
@@ -1091,7 +1163,7 @@ async def _finalize_completed_task(row: sqlite3.Row) -> tuple[str, str]:
         return "error", str(exc)
 
 
-async def sync_and_list_tasks() -> dict[str, Any]:
+async def sync_and_list_tasks(platform_folder: str = "") -> dict[str, Any]:
     aria2_ok = True
     aria2_map: dict[str, dict[str, Any]] = {}
     try:
@@ -1104,10 +1176,17 @@ async def sync_and_list_tasks() -> dict[str, Any]:
         aria2_ok = False
         log.warning(f"Minerva Aria2 poll warning: {exc}")
 
+    target_platform = platform_folder.strip().lower()
     with _get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM download_tasks ORDER BY created_at DESC LIMIT 50"
-        ).fetchall()
+        if target_platform:
+            rows = conn.execute(
+                "SELECT * FROM download_tasks WHERE lower(platform_folder) = ? ORDER BY created_at DESC LIMIT 50",
+                (target_platform,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM download_tasks ORDER BY created_at DESC LIMIT 50"
+            ).fetchall()
 
     tasks_out: list[dict[str, Any]] = []
     for row in rows:

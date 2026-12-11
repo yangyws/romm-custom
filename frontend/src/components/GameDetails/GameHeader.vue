@@ -10,7 +10,7 @@
 //
 // Metadata-provider links live in the Metadata tab, not the header.
 // Genre/franchise belong in the Overview tab info grid.
-import { computed, onUnmounted, ref } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import GameActions from "@/components/GameActions/GameActions.vue";
 import MainSiblingToggle from "@/components/GameDetails/MainSiblingToggle.vue";
@@ -65,7 +65,25 @@ interface MinervaRomTask {
 
 const btStarting = ref(false);
 const btTask = ref<MinervaRomTask | null>(null);
+const hasMinervaCloud = ref(false);
 let btPollTimer: ReturnType<typeof setInterval> | null = null;
+
+watch(
+  () => props.rom.id,
+  async (id) => {
+    hasMinervaCloud.value = false;
+    if (!id) return;
+    try {
+      const { data } = await api.get<{ available: boolean }>(
+        `/minerva/rom-availability/${id}`,
+      );
+      hasMinervaCloud.value = Boolean(data.available);
+    } catch {
+      // ignore if minerva index unavailable
+    }
+  },
+  { immediate: true },
+);
 
 async function pollBtTask() {
   try {
@@ -288,8 +306,9 @@ function onLogoLoad(event: Event) {
     <div v-if="rom.missing_from_fs" class="r-det-header__minerva-box">
       <div class="r-det-header__minerva-row">
         <div class="r-det-header__minerva-info">
+          <RTag text="雲端有 ROM" tone="brand" size="small" />
           <RIcon name="mdi-cloud-download-outline" />
-          <span>尚未 BT 下載 ROM（僅雲端清單）</span>
+          <span>尚未 BT 下載 ROM</span>
         </div>
         <div class="r-det-header__minerva-btns">
           <RButton
@@ -343,6 +362,7 @@ function onLogoLoad(event: Event) {
     </div>
     <div v-else class="r-det-header__local-badge">
       <RTag text="本地已有 ROM" tone="success" size="small" />
+      <RTag v-if="hasMinervaCloud" text="雲端有 ROM" tone="info" size="small" />
     </div>
   </div>
 </template>

@@ -202,8 +202,8 @@ async def start_download(request: Request, payload: DownloadPayload):
 
 
 @protected_route(router.get, "/tasks", [Scope.ROMS_WRITE])
-async def get_tasks(request: Request):
-    return await minerva_handler.sync_and_list_tasks()
+async def get_tasks(request: Request, platform_folder: str = Query(default="")):
+    return await minerva_handler.sync_and_list_tasks(platform_folder=platform_folder)
 
 
 @protected_route(router.post, "/tasks/{gid}/pause", [Scope.ROMS_WRITE])
@@ -257,10 +257,24 @@ async def sync_library_from_minerva(
         ) from exc
 
 
+@protected_route(router.get, "/library/{platform_id}/synced", [Scope.PLATFORMS_READ])
+async def get_synced_library_paths(request: Request, platform_id: int):
+    return {"paths": minerva_handler.get_synced_paths(platform_id)}
+
+
 @protected_route(router.delete, "/library/{platform_id}/missing", [Scope.PLATFORMS_WRITE])
-async def clear_missing_library(request: Request, platform_id: int):
-    deleted = minerva_handler.clear_missing_library_roms(platform_id)
+async def clear_missing_library(
+    request: Request,
+    platform_id: int,
+    path: str = Query(default=""),
+):
+    deleted = minerva_handler.clear_missing_library_roms(platform_id, path=path)
     return {"deleted": deleted}
+
+
+@protected_route(router.get, "/rom-availability/{rom_id}", [Scope.ROMS_READ])
+async def get_rom_availability(request: Request, rom_id: int):
+    return {"available": minerva_handler.check_rom_availability(rom_id)}
 
 
 @protected_route(router.post, "/download-rom/{rom_id}", [Scope.ROMS_WRITE])
