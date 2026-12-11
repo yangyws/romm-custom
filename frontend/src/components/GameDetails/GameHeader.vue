@@ -10,7 +10,7 @@
 //
 // Metadata-provider links live in the Metadata tab, not the header.
 // Genre/franchise belong in the Overview tab info grid.
-import { computed, ref } from "vue";
+import { computed, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import GameActions from "@/components/GameActions/GameActions.vue";
 import MainSiblingToggle from "@/components/GameDetails/MainSiblingToggle.vue";
@@ -19,9 +19,12 @@ import VersionSwitcher from "@/components/GameDetails/VersionSwitcher.vue";
 import PlatformIcon from "@/components/shared/PlatformIcon.vue";
 import { useBreakpoint } from "@/composables/useBreakpoint";
 import { useGameActions } from "@/composables/useGameActions";
+import { useSnackbar } from "@/composables/useSnackbar";
 import { useUISettings } from "@/composables/useUISettings";
-import { RIcon, RTag, RTooltip } from "@/lib";
-import type { DetailedRom } from "@/stores/roms";
+import { RButton, RIcon, RTag, RTooltip } from "@/lib";
+import api from "@/services/api";
+import storeRoms, { type DetailedRom } from "@/stores/roms";
+import { formatBytes } from "@/utils";
 import { versionedResourceUrl } from "@/utils/romFiles";
 import { searchLocation } from "@/utils/searchLocation";
 
@@ -44,6 +47,74 @@ const props = defineProps<{
 
 const actions = useGameActions(() => props.rom);
 const { showLogoTitle } = useUISettings();
+const snackbar = useSnackbar();
+const romsStore = storeRoms();
+
+interface MinervaRomTask {
+  gid: string;
+  rom_id?: number | null;
+  status: string;
+  progress_pct: number;
+  download_speed: number;
+  connections: number;
+  num_seeders: number;
+  completed_length: number;
+  total_length: number;
+  error: string;
+}
+
+const btStarting = ref(false);
+const btTask = ref<MinervaRomTask | null>(null);
+let btPollTimer: ReturnType<typeof setInterval> | null = null;
+
+async function pollBtTask() {
+  try {
+    const { data } = await api.get<{ tasks: MinervaRomTask[] }>("/minerva/tasks");
+    const found = data.tasks.find((t) => t.rom_id === props.rom.id) ?? null;
+    btTask.value = found;
+    if (found && found.status === "completed") {
+      if (btPollTimer) {
+        clearInterval(btPollTimer);
+        btPollTimer = null;
+      }
+      snackbar.success(`已完成下載並入庫：${props.rom.fs_name}`);
+      await romsStore.fetchRom(props.rom.id);
+    } else if (found && found.status === "error") {
+      if (btPollTimer) {
+        clearInterval(btPollTimer);
+        btPollTimer = null;
+      }
+    }
+  } catch {
+    // ignore transient poll error
+  }
+}
+
+async function startMinervaBtDownload() {
+  btStarting.value = true;
+  try {
+    await api.post(`/minerva/download-rom/${props.rom.id}`);
+    snackbar.success(`已開始 BT 下載：${props.rom.fs_name}`);
+    await pollBtTask();
+    if (!btPollTimer) {
+      btPollTimer = setInterval(() => {
+        void pollBtTask();
+      }, 2000);
+    }
+  } catch (err: unknown) {
+    const e = err as { response?: { data?: { detail?: string } } };
+    snackbar.error(e?.response?.data?.detail || "啟動 Minerva BT 下載失敗");
+  } finally {
+    btStarting.value = false;
+  }
+}
+
+onUnmounted(() => {
+  if (btPollTimer) {
+    clearInterval(btPollTimer);
+    btPollTimer = null;
+  }
+});
 
 const logoSrc = computed(() => {
   const path = props.rom.ss_metadata?.logo_path;
@@ -191,6 +262,49 @@ function onLogoLoad(event: Event) {
     </div>
 
     <GameActions :rom="rom" />
+
+    <div v-if="rom.missing_from_fs" class="r-det-header__minerva-box">
+      <div class="r-det-header__minerva-row">
+        <div class="r-det-header__minerva-info">
+          <RIcon name="mdi-cloud-download-outline" />
+          <span>尚未 BT 下載 ROM（僅雲端清單）</span>
+        </div>
+        <RButton
+          variant="primary"
+          size="sm"
+          :disabled="btStarting || btTask?.status === 'downloading'"
+          @click="startMinervaBtDownload"
+        >
+          <RIcon name="mdi-download" />
+          {{
+            btTask?.status === "downloading"
+              ? `BT 下載中 (${btTask.progress_pct}%)`
+              : btStarting
+                ? "啟動 Aria2 中..."
+                : "從 Minerva BT 下載 ROM"
+          }}
+        </RButton>
+      </div>
+      <div v-if="btTask && btTask.status === 'downloading'" class="r-det-header__minerva-prog">
+        <div class="r-det-header__minerva-meta">
+          {{ formatBytes(btTask.completed_length) }} / {{ formatBytes(btTask.total_length) }} ·
+          {{ formatBytes(btTask.download_speed) }}/s ·
+          Peers: {{ btTask.connections }} (Seeds: {{ btTask.num_seeders }})
+        </div>
+        <div class="r-det-header__minerva-track">
+          <div
+            class="r-det-header__minerva-bar"
+            :style="{ width: `${Math.min(100, Math.max(0, btTask.progress_pct))}%` }"
+          />
+        </div>
+      </div>
+      <div v-else-if="btTask?.error" class="r-det-header__minerva-err">
+        {{ btTask.error }}
+      </div>
+    </div>
+    <div v-else class="r-det-header__local-badge">
+      <RTag text="本地已有 ROM" tone="success" size="small" />
+    </div>
   </div>
 </template>
 
@@ -254,6 +368,62 @@ function onLogoLoad(event: Event) {
 }
 .r-det-header__platform:hover {
   color: var(--r-color-fg);
+}
+
+.r-det-header__minerva-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(124, 92, 255, 0.35);
+  background: rgba(124, 92, 255, 0.1);
+}
+
+.r-det-header__minerva-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.r-det-header__minerva-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.r-det-header__minerva-meta {
+  font-size: 0.78rem;
+  opacity: 0.8;
+  margin-bottom: 4px;
+}
+
+.r-det-header__minerva-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.r-det-header__minerva-bar {
+  height: 100%;
+  background: #7c5cff;
+  transition: width 0.3s ease;
+}
+
+.r-det-header__minerva-err {
+  color: #ff6b6b;
+  font-size: 0.8rem;
+}
+
+.r-det-header__local-badge {
+  display: flex;
+  align-items: center;
 }
 
 .r-det-header__verified {

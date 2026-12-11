@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n";
 import ConfigFileAlerts from "@/components/Settings/ConfigFileAlerts.vue";
 import ExcludedSection from "@/components/Settings/ExcludedSection.vue";
 import FolderMappingsSection from "@/components/Settings/FolderMappingsSection.vue";
+import MinervaLibrarySyncSection from "@/components/Settings/MinervaLibrarySyncSection.vue";
 import MissingFirmwareSection from "@/components/Settings/MissingFirmwareSection.vue";
 import MissingGamesSection from "@/components/Settings/MissingGamesSection.vue";
 import { useRouteQueryParam } from "@/composables/useRouteQueryParam";
@@ -14,12 +15,13 @@ import { RTabNav, type RTabNavItem } from "@/lib";
 
 const { t } = useI18n();
 
-type Tab = "mapping" | "excluded" | "missing" | "missing-firmware";
+type Tab = "mapping" | "excluded" | "missing" | "missing-firmware" | "minerva";
 const validTabs: readonly Tab[] = [
   "mapping",
   "excluded",
   "missing",
   "missing-firmware",
+  "minerva",
 ];
 
 const tab = useRouteQueryParam("tab", "mapping", validTabs);
@@ -45,6 +47,11 @@ const tabs = computed<RTabNavItem[]>(() => [
     label: t("settings.missing-firmware-tab"),
     icon: "mdi-memory",
   },
+  {
+    id: "minerva",
+    label: "Minerva 雲端清單",
+    icon: "mdi-cloud-sync-outline",
+  },
 ]);
 
 // Bridge between RTabNav's string modelValue and our Tab union.
@@ -66,5 +73,6 @@ const tabModel = computed<string>({
     <ExcludedSection v-else-if="tab === 'excluded'" />
     <MissingGamesSection v-else-if="tab === 'missing'" />
     <MissingFirmwareSection v-else-if="tab === 'missing-firmware'" />
+    <MinervaLibrarySyncSection v-else-if="tab === 'minerva'" />
   </div>
 </template>

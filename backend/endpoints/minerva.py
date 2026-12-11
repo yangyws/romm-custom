@@ -33,6 +33,13 @@ class DownloadPayload(BaseModel):
     platform_folder: str = Field(..., min_length=1)
 
 
+class SyncLibraryPayload(BaseModel):
+    platform_id: int = Field(..., ge=1)
+    path: str = Field(..., min_length=1)
+    name: str = Field(default="")
+    region: str = Field(default="")
+
+
 @protected_route(router.get, "/catalog", [Scope.ROMS_WRITE])
 async def get_minerva_catalog(
     request: Request,
@@ -204,3 +211,49 @@ async def cancel_task(request: Request, gid: str):
     if not await minerva_handler.cancel_task(gid):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     return {"removed": True}
+
+
+@protected_route(router.post, "/library/sync", [Scope.PLATFORMS_WRITE])
+async def sync_library_from_minerva(
+    request: Request,
+    payload: SyncLibraryPayload,
+):
+    try:
+        return await minerva_handler.sync_catalog_to_library(
+            platform_id=payload.platform_id,
+            path=payload.path,
+            name=payload.name,
+            region=payload.region,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to sync Minerva games to library: {exc}",
+        ) from exc
+
+
+@protected_route(router.delete, "/library/{platform_id}/missing", [Scope.PLATFORMS_WRITE])
+async def clear_missing_library(request: Request, platform_id: int):
+    deleted = minerva_handler.clear_missing_library_roms(platform_id)
+    return {"deleted": deleted}
+
+
+@protected_route(router.post, "/download-rom/{rom_id}", [Scope.ROMS_WRITE])
+async def download_rom_by_id(request: Request, rom_id: int):
+    try:
+        return await minerva_handler.start_download_for_rom(rom_id)
+    except Aria2Error as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc

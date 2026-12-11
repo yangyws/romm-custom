@@ -127,10 +127,15 @@ def _get_conn() -> sqlite3.Connection:
             status TEXT NOT NULL,
             total_length INTEGER NOT NULL DEFAULT 0,
             error TEXT NOT NULL DEFAULT '',
+            rom_id INTEGER DEFAULT NULL,
             created_at INTEGER NOT NULL
         )
         """
     )
+    try:
+        conn.execute("ALTER TABLE download_tasks ADD COLUMN rom_id INTEGER DEFAULT NULL")
+    except sqlite3.OperationalError:
+        pass
     return conn
 
 
@@ -625,7 +630,10 @@ def _safe_platform_dir(platform_folder: str) -> Path:
 
 
 async def start_download(
-    torrent_id: str, file_index: int, platform_folder: str
+    torrent_id: str,
+    file_index: int,
+    platform_folder: str,
+    rom_id: int | None = None,
 ) -> dict[str, Any]:
     _safe_platform_dir(platform_folder)
 
@@ -693,8 +701,8 @@ async def start_download(
         conn.execute(
             """
             INSERT OR REPLACE INTO download_tasks
-                (gid, torrent_id, file_index, file_name, platform_folder, tmp_dir, status, total_length, error, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'downloading', ?, '', ?)
+                (gid, torrent_id, file_index, file_name, platform_folder, tmp_dir, status, total_length, error, rom_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'downloading', ?, '', ?, ?)
             """,
             (
                 gid,
@@ -704,6 +712,7 @@ async def start_download(
                 platform_folder.strip(),
                 str(tmp_dir),
                 int(frow["size"]),
+                rom_id,
                 now,
             ),
         )
@@ -713,8 +722,169 @@ async def start_download(
         "gid": gid,
         "file_name": frow["file_name"],
         "platform_folder": platform_folder.strip(),
+        "rom_id": rom_id,
         "status": "downloading",
     }
+
+
+def _relative_fs_path(platform_fs_slug: str) -> str:
+    base = Path(LIBRARY_BASE_PATH)
+    if (base / "roms").is_dir():
+        return f"roms/{platform_fs_slug}"
+    return platform_fs_slug
+
+
+def _extract_region_tags(file_name: str) -> list[str]:
+    regions: list[str] = []
+    for tag in ("USA", "Japan", "Europe", "Taiwan", "China", "Hong Kong", "Asia", "World"):
+        if f"({tag}" in file_name:
+            regions.append(tag)
+    return regions
+
+
+async def sync_catalog_to_library(
+    platform_id: int,
+    path: str,
+    name: str = "",
+    region: str = "",
+) -> dict[str, Any]:
+    """Import Minerva platform games into RomM `roms` table with missing_from_fs=True."""
+    from sqlalchemy import select
+
+    from handler.database import db_platform_handler, db_rom_handler
+    from handler.database.base_handler import FILTER_VALUES_BUMP_KEY
+    from models.rom import Rom
+
+    platform = db_platform_handler.get_platform(platform_id)
+    if not platform:
+        raise ValueError("Platform not found")
+
+    synced = await sync_online_platform(path, name)
+    torrent_id = synced["id"]
+    libretro_sys = guess_libretro_system(synced["name"]) or guess_libretro_system(
+        platform.fs_slug
+    )
+
+    search_res = search_files(
+        query="",
+        torrent_id=torrent_id,
+        region=region or None,
+        limit=20000,
+        offset=0,
+    )
+    items = search_res["items"]
+
+    rel_fs_path = _relative_fs_path(platform.fs_slug)
+    added = 0
+    skipped = 0
+
+    with db_rom_handler.session() as session:
+        existing_rows = session.scalars(
+            select(Rom.fs_name).where(Rom.platform_id == platform.id)
+        ).all()
+        existing_names = set(existing_rows)
+
+        batch: list[Rom] = []
+        for item in items:
+            fname = item["file_name"]
+            if fname in existing_names:
+                skipped += 1
+                continue
+            existing_names.add(fname)
+
+            cover_url = ""
+            if libretro_sys:
+                cover_url = (
+                    "/api/minerva/cover"
+                    f"?name={quote(fname, safe='')}&system={quote(libretro_sys, safe='')}"
+                )
+
+            rom = Rom(
+                platform_id=platform.id,
+                fs_name=fname,
+                fs_path=rel_fs_path,
+                fs_size_bytes=int(item["size"]),
+                missing_from_fs=True,
+                url_cover=cover_url,
+                regions=_extract_region_tags(fname),
+            )
+            if not rom.name:
+                rom.name = rom.fs_name_no_tags or rom.fs_name_no_ext or fname
+            batch.append(rom)
+            added += 1
+
+            if len(batch) >= 500:
+                session.add_all(batch)
+                session.flush()
+                batch.clear()
+
+        if batch:
+            session.add_all(batch)
+            session.flush()
+        session.info[FILTER_VALUES_BUMP_KEY] = True
+
+    return {
+        "platform_id": platform.id,
+        "platform_name": platform.display_name or platform.name,
+        "added": added,
+        "skipped": skipped,
+        "total_catalog": len(items),
+    }
+
+
+def clear_missing_library_roms(platform_id: int) -> int:
+    """Delete un-downloaded (missing_from_fs=True) ROM stubs for a platform."""
+    from sqlalchemy import delete
+
+    from handler.database import db_rom_handler
+    from handler.database.base_handler import FILTER_VALUES_BUMP_KEY
+    from models.rom import Rom
+
+    with db_rom_handler.session() as session:
+        res = session.execute(
+            delete(Rom).where(
+                Rom.platform_id == platform_id,
+                Rom.missing_from_fs.is_(True),
+            )
+        )
+        session.info[FILTER_VALUES_BUMP_KEY] = True
+        return int(res.rowcount or 0)
+
+
+async def start_download_for_rom(rom_id: int) -> dict[str, Any]:
+    """Find matching Minerva entry for a missing_from_fs Rom and start Aria2 BT download."""
+    from handler.database import db_platform_handler, db_rom_handler
+
+    rom = db_rom_handler.get_rom(rom_id)
+    if not rom:
+        raise ValueError("ROM not found")
+    platform = db_platform_handler.get_platform(rom.platform_id)
+    if not platform:
+        raise ValueError("Platform not found")
+
+    with _get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT f.torrent_id, f.file_index
+            FROM torrent_files f
+            WHERE f.file_name = ?
+            ORDER BY f.id DESC
+            LIMIT 1
+            """,
+            (rom.fs_name,),
+        ).fetchone()
+
+    if not row:
+        raise ValueError(
+            f"找不到「{rom.fs_name}」的 Minerva 索引，請先到「管理遊戲庫 → Minerva 雲端清單」同步此平台清單"
+        )
+
+    return await start_download(
+        torrent_id=row["torrent_id"],
+        file_index=int(row["file_index"]),
+        platform_folder=platform.fs_slug,
+        rom_id=rom.id,
+    )
 
 
 def _find_downloaded_file(tmp_dir: Path, expected_name: str) -> Path | None:
@@ -745,6 +915,22 @@ async def _finalize_completed_task(row: sqlite3.Row) -> tuple[str, str]:
             await aria2_client.remove_download_result(gid)
         except Aria2Error:
             pass
+
+        rom_id = row["rom_id"] if "rom_id" in row.keys() else None
+        if rom_id:
+            try:
+                from handler.database import db_rom_handler
+
+                db_rom_handler.update_rom(
+                    int(rom_id),
+                    {
+                        "missing_from_fs": False,
+                        "fs_size_bytes": dest_path.stat().st_size,
+                    },
+                )
+            except Exception as exc:
+                log.warning(f"Minerva: could not mark rom {rom_id} present: {exc}")
+
         log.info(f"Minerva: imported {dest_path}")
         return "completed", ""
     except Exception as exc:
@@ -831,6 +1017,7 @@ async def sync_and_list_tasks() -> dict[str, Any]:
                 "file_index": row["file_index"],
                 "file_name": row["file_name"],
                 "platform_folder": row["platform_folder"],
+                "rom_id": row["rom_id"] if "rom_id" in row.keys() else None,
                 "status": db_status,
                 "total_length": total_len,
                 "completed_length": completed_len,
