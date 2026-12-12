@@ -4,7 +4,7 @@
   <p><b>語言 / Language：</b> <a href="README.md">English</a> | <a href="README.zh-TW.md">繁體中文</a></p>
 
   <h3>
-    RomM Custom — 支援 Minerva 雲端 BT 按需下載的自架復古遊戲庫管理器
+    RomM Minerva BT — 支援 Minerva 雲端 BT 按需下載的自架復古遊戲庫管理器
   </h3>
 </div>
 
