@@ -12,11 +12,11 @@
 
 ## 簡介
 
-本儲存庫（`yangyws/romm-custom`）基於官方開源專案 [RomM (`rommapp/romm`)](https://github.com/rommapp/romm) 打造，完整保留 RomM 的多平台遊戲庫管理、多來源中繼資料刮削、存檔同步與 RetroAchievements 成就追蹤，並額外整合 **Minerva 雲端遊戲清單 + Aria2 單檔按需 BT 下載系統** 與 **外部掌機 App（如 `R-Shop-zh`）遠端觸發 API**。
+本儲存庫（`yangyws/romm-minerva-bt`）基於官方開源專案 [RomM (`rommapp/romm`)](https://github.com/rommapp/romm) 打造，完整保留 RomM 的多平台遊戲庫管理、多來源中繼資料刮削、存檔同步與 RetroAchievements 成就追蹤，並額外整合 **Minerva 雲端遊戲清單 + Aria2 單檔按需 BT 下載系統** 與 **外部掌機 App（如 `R-Shop-zh`）遠端觸發 API**。
 
 ---
 
-## 🚀 `romm-custom` 專屬擴充：雲端 BT 按需下載系統
+## 🚀 `romm-minerva-bt` 專屬擴充：雲端 BT 按需下載系統
 
 ### 1. 雲端遊戲清單整合至遊戲庫
 - 在「遊戲庫」或各平台頁面內，可直接透過**膠囊開關**勾選對應模擬器平台的 Minerva 雲端遊戲清單（非同步載入、不阻塞畫面）。
@@ -61,14 +61,14 @@
 
 ## 🐳 Docker 部署方式
 
-本專案透過 GitHub Actions 自動建置並推送映像檔至 GHCR：`ghcr.io/yangyws/romm-custom:latest`。
+本專案透過 GitHub Actions 自動建置並推送映像檔至 GHCR：`ghcr.io/yangyws/romm-minerva-bt:latest`。
 
 在既有的 `docker-compose.yml` 中，將 `romm` 服務的 `image` 指向客製映像檔即可（若不需要網頁遊玩功能可加上 `DISABLE_EMULATOR_JS=true`）：
 
 ```yaml
 services:
   romm:
-    image: ghcr.io/yangyws/romm-custom:latest
+    image: ghcr.io/yangyws/romm-minerva-bt:latest
     container_name: romm
     restart: unless-stopped
     environment:
